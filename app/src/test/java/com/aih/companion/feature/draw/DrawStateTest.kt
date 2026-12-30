@@ -127,6 +127,57 @@ class DrawStateTest {
         assertTrue(pageExpired.message!!.contains("expiré"))
     }
 
+    // ── échecs SILENCIEUX de la WebView (écran vide sans message) ──────────
+
+    @Test
+    fun un_certificat_refuse_par_la_webview_affiche_un_message() {
+        // Défaut Android : `onReceivedSslError` annule le chargement sans rien
+        // dire → écran vide muet. On refuse le certificat ET on le dit.
+        val loading = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
+        val tls = reduceDraw(loading, DrawEvent.PageSslError)
+        assertEquals(DrawStatus.ERROR, tls.status)
+        assertFalse(tls.webVisible)
+        assertTrue(tls.linkEntryVisible)
+        assertTrue(tls.message!!.contains("certificat"))
+        assertEquals("le lien reste pour réessayer", relayLink, tls.url)
+    }
+
+    @Test
+    fun un_moteur_de_rendu_mort_ou_un_delai_depasse_affiche_un_message() {
+        val loading = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
+
+        val gone = reduceDraw(loading, DrawEvent.PageRendererGone)
+        assertEquals(DrawStatus.ERROR, gone.status)
+        assertTrue(gone.message!!.contains("Réessayer"))
+
+        // Chien de garde : la WebView n'a jamais rappelé → on rend la main
+        // plutôt que de laisser un écran vide.
+        val timeout = reduceDraw(loading, DrawEvent.PageTimeout)
+        assertEquals(DrawStatus.ERROR, timeout.status)
+        assertTrue(timeout.message!!.contains("temps"))
+        assertFalse(timeout.webVisible)
+    }
+
+    @Test
+    fun les_echecs_de_la_webview_sans_lien_courant_sont_ignores() {
+        assertEquals(DrawState(), reduceDraw(DrawState(), DrawEvent.PageSslError))
+        assertEquals(DrawState(), reduceDraw(DrawState(), DrawEvent.PageRendererGone))
+        assertEquals(DrawState(), reduceDraw(DrawState(), DrawEvent.PageTimeout))
+    }
+
+    @Test
+    fun un_echec_de_la_webview_apres_une_page_prete_ne_repasse_pas_en_chargement() {
+        val ready = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageLoaded,
+        )
+        // Un `onPageFinished` tardif (about:blank, sous-page) ne doit pas
+        // ressusciter l'état prêt après une erreur.
+        val failed = reduceDraw(ready, DrawEvent.PageSslError)
+        assertEquals(DrawStatus.ERROR, failed.status)
+        assertEquals(DrawStatus.ERROR, reduceDraw(failed, DrawEvent.PageLoaded).status)
+    }
+
     // ── 503 : pourquoi, pas seulement un code ──────────────────────────────
 
     @Test
@@ -278,7 +329,16 @@ class DrawStateTest {
 
     // ── ViewModel : préférences ────────────────────────────────────────────
 
-    private fun vm(store: KeyValueStore) = DrawViewModel(AppPrefs(store))
+    /**
+     * View model SANS résolution : la préférence « direct sur le réseau local »
+     * est coupée, l'ouverture d'un lien va donc droit au relais (le parcours
+     * avec sonde est couvert par [DrawResolveFlowTest]).
+     */
+    private fun vm(store: KeyValueStore): DrawViewModel {
+        val prefs = AppPrefs(store)
+        prefs.setPreferDirect(false)
+        return DrawViewModel(prefs)
+    }
 
     @Test
     fun ouvrir_un_lien_valide_le_persiste_puis_est_restaure() {

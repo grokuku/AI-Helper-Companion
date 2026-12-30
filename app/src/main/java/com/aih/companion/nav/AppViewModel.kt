@@ -113,6 +113,32 @@ class AppViewModel(
         checkConnection()
     }
 
+    /**
+     * « Préférer le direct sur le réseau local » (onglet Dessin).
+     *
+     * Enregistré TOUT DE SUITE : une case à cocher n'a pas de bouton
+     * « Enregistrer », et l'onglet Dessin lit la préférence au moment d'ouvrir
+     * un lien.
+     */
+    fun setPreferDirect(enabled: Boolean) {
+        if (prefs.getPreferDirect() == enabled) return
+        prefs.setPreferDirect(enabled)
+        _settings.update { it.copy(preferDirect = enabled) }
+    }
+
+    /**
+     * Adresse du pack ComfyUI sur le réseau local (onglet Dessin).
+     *
+     * Gardée TELLE QUE saisie (le `/` final est retiré à la résolution) et
+     * enregistrée à chaque frappe : l'onglet Dessin la relit à l'ouverture.
+     */
+    fun setDrawDirectUrl(raw: String) {
+        val clean = raw.trim()
+        if (prefs.getDrawDirectUrl() == clean) return
+        prefs.setDrawDirectUrl(clean)
+        _settings.update { it.copy(drawDirectUrl = clean) }
+    }
+
     /** Relance la vérification avec les réglages courants. */
     fun checkConnection() {
         val current = _settings.value

@@ -5,6 +5,12 @@ enum class DrawStatus {
     /** Aucun lien ouvert : écran de saisie (scan du QR code / collage du lien). */
     NO_LINK,
 
+    /**
+     * Résolution en cours : on sonde le pack ComfyUI local (`≤ ~2,5 s`) AVANT
+     * d'ouvrir la WebView, pour choisir entre direct et relais.
+     */
+    RESOLVING,
+
     /** Page de dessin en cours de chargement dans la WebView. */
     LOADING,
 
@@ -13,6 +19,38 @@ enum class DrawStatus {
 
     /** Échec (lien refusé, page expirée 410, réseau) : écran d'erreur + réessai. */
     ERROR,
+}
+
+/** Mode de connexion de la page de dessin. */
+enum class DrawMode(val label: String) {
+    /** Relais AI-Helper (URL du QR code) ou tunnel : joignable de partout. */
+    RELAY("relais"),
+
+    /** Pack ComfyUI joint directement, sur le même réseau que le téléphone. */
+    DIRECT("direct"),
+}
+
+/** Messages DISCRETS affichés quand l'app change de mode (bascule). */
+object DrawNotice {
+    /** La sonde du pack local n'a pas répondu 200 → repli sur le relais. */
+    const val DIRECT_FAILED =
+        "Le pack ComfyUI n'a pas répondu en direct : passage par le relais AI-Helper."
+
+    /** Direct déjà connu KO sur ce réseau (mémorisé 5 min) → relais d'emblée. */
+    const val DIRECT_KO =
+        "Connexion directe au pack indisponible à l'instant : passage par le relais AI-Helper."
+
+    /** Adresse du pack saisie dans les Réglages refusée → relais. */
+    const val BAD_BASE =
+        "Adresse du pack ComfyUI invalide dans les Réglages : passage par le relais AI-Helper."
+
+    /** Bascule automatique direct → relais (échec réseau, TLS ou chien de garde). */
+    const val FALLBACK_RELAY =
+        "Connexion directe impossible : passage par le relais AI-Helper."
+
+    /** Bascule automatique relais → direct (502/504 : le relais n'atteint pas le pack). */
+    const val FALLBACK_DIRECT =
+        "Le relais n'atteint pas le pack ComfyUI : tentative directe sur le réseau local."
 }
 
 /** Causes d'échec de la page de dessin (messages français prêts à afficher). */
@@ -69,6 +107,33 @@ enum class DrawFailure(val message: String) {
 
     /** Échec de rendu de la page (erreur de chargement générique). */
     PAGE("La page de dessin n'a pas pu s'afficher."),
+
+    /**
+     * Certificat refusé par la WebView (`onReceivedSslError`). Le défaut Android
+     * annule le chargement SANS rien dire : sans ce cas, l'écran resterait vide
+     * et muet. On n'accepte jamais le certificat (sécurité).
+     */
+    TLS(
+        "Le téléphone refuse le certificat du serveur (auto-signé, expiré ou " +
+            "nom d'hôte absent). Ouvre le lien direct http:// du pack sur le " +
+            "réseau local, ou installe un certificat valide."
+    ),
+
+    /** Le moteur de rendu de la WebView est mort (mémoire) : page inaffichable. */
+    RENDERER(
+        "Le moteur d'affichage de la page de dessin s'est arrêté. " +
+            "Appuie sur Réessayer pour recharger la page."
+    ),
+
+    /**
+     * La page n'a toujours pas fini de charger au bout du délai : la WebView
+     * peut rester muette (moteur bloqué, réseau à moitié ouvert). Mieux vaut un
+     * message qu'un écran vide.
+     */
+    TIMEOUT(
+        "La page de dessin ne s'est pas affichée à temps : vérifie que le " +
+            "téléphone joint le serveur, puis réessaie."
+    ),
 }
 
 /**
@@ -133,13 +198,26 @@ data class DrawState(
     val pasted: String = "",
     /** Langue `l=` du lien courant (fr par défaut). */
     val language: String = DrawLink.DEFAULT_LANG,
+    /** Mode de l'URL courante (null tant qu'aucune URL n'est choisie). */
+    val mode: DrawMode? = null,
+    /** Lien du QR (relais AI-Helper) : cible du repli quand le direct échoue. */
+    val relayUrl: String? = null,
+    /** Page DIRECTE connue pour ce jeton : cible du repli quand le relais échoue (502/504). */
+    val directUrl: String? = null,
+    /** Vrai quand la bascule automatique a déjà eu lieu pour ce lien (UNE seule). */
+    val switched: Boolean = false,
+    /** Message discret de bascule (affiché pendant le chargement). */
+    val notice: String? = null,
 ) {
     /** La WebView (et son voile de chargement) n'est composée que là. */
     val webVisible: Boolean
         get() = url != null && (status == DrawStatus.LOADING || status == DrawStatus.READY)
 
+    /** Résolution en cours (sonde du pack) : ni saisie ni WebView. */
+    val resolving: Boolean get() = status == DrawStatus.RESOLVING
+
     /** Écran de saisie du lien (avec un éventuel message). */
-    val linkEntryVisible: Boolean get() = !webVisible
+    val linkEntryVisible: Boolean get() = !webVisible && !resolving
 }
 
 /** Évènements de l'onglet Dessin. */
@@ -150,8 +228,21 @@ sealed class DrawEvent {
     /** Saisie dans le champ « coller le lien ». */
     data class DraftChanged(val text: String) : DrawEvent()
 
-    /** Ouverture d'un lien (QR scanné ou collé). */
-    data class Open(val raw: String) : DrawEvent()
+    /**
+     * Ouverture d'un lien (QR scanné ou collé).
+     *
+     * @param resolve vrai pour RÉSOUDRE avant d'ouvrir la WebView (sonde du
+     *   pack local → direct ou relais) : l'écran passe alors par [DrawStatus.RESOLVING].
+     */
+    data class Open(val raw: String, val resolve: Boolean = false) : DrawEvent()
+
+    /**
+     * Résolution terminée : on ouvre la WebView sur l'URL choisie.
+     *
+     * @param token jeton de la résolution : une résolution périmée (l'utilisateur
+     *   a ouvert un autre lien entre-temps) est ignorée.
+     */
+    data class Resolved(val resolution: DrawResolution, val token: String? = null) : DrawEvent()
 
     /** La WebView a fini de charger la page (page de dessin affichée). */
     object PageLoaded : DrawEvent()
@@ -161,6 +252,15 @@ sealed class DrawEvent {
 
     /** La WebView n'a pas pu joindre le serveur / charger la page. */
     object PageNetworkError : DrawEvent()
+
+    /** Certificat TLS refusé par la WebView (échec silencieux par défaut). */
+    object PageSslError : DrawEvent()
+
+    /** Le moteur de rendu de la WebView s'est arrêté (page devenue inaffichable). */
+    object PageRendererGone : DrawEvent()
+
+    /** La page n'a pas fini de charger dans le délai imparti. */
+    object PageTimeout : DrawEvent()
 
     /** Le jeton a été consommé (envoi réussi) ou expiré : la page est périmée. */
     object PageExpired : DrawEvent()
@@ -175,6 +275,43 @@ sealed class DrawEvent {
     object ScanUnavailable : DrawEvent()
 }
 
+/**
+ * Bascule automatique UNIQUE vers le relais quand le DIRECT échoue au chargement
+ * (erreur réseau, TLS refusé ou chien de garde). `null` si elle n'est pas
+ * possible (mode relais, pas de lien de relais, ou bascule déjà consommée).
+ */
+private fun fallbackToRelay(state: DrawState): DrawState? {
+    if (state.mode != DrawMode.DIRECT || state.switched) return null
+    val relay = state.relayUrl ?: return null
+    return state.copy(
+        status = DrawStatus.LOADING,
+        url = relay,
+        mode = DrawMode.RELAY,
+        switched = true,
+        notice = DrawNotice.FALLBACK_RELAY,
+        message = null,
+    )
+}
+
+/**
+ * Bascule automatique UNIQUE vers le DIRECT quand le RELAIS répond 502/504
+ * (pack injoignable depuis lui). `null` si elle n'est pas possible (mode
+ * direct, URL directe inconnue, bascule déjà consommée, autre code).
+ */
+private fun fallbackToDirect(state: DrawState, code: Int): DrawState? {
+    if (state.mode != DrawMode.RELAY || state.switched) return null
+    if (code != 502 && code != 504) return null
+    val direct = state.directUrl ?: return null
+    return state.copy(
+        status = DrawStatus.LOADING,
+        url = direct,
+        mode = DrawMode.DIRECT,
+        switched = true,
+        notice = DrawNotice.FALLBACK_DIRECT,
+        message = null,
+    )
+}
+
 /** Réduction pure : (état, évènement) → nouvel état. */
 fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
     is DrawEvent.Restore -> {
@@ -185,18 +322,47 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
     is DrawEvent.DraftChanged -> state.copy(pasted = event.text)
 
     is DrawEvent.Open -> when (val result = DrawLink.validate(event.raw)) {
-        is DrawLinkResult.Valid -> state.copy(
-            status = DrawStatus.LOADING,
-            url = result.url,
-            token = result.token,
-            lastUrl = result.url,
-            language = DrawLink.languageOf(result.url),
-            message = null,
-            pasted = "",
-        )
+        is DrawLinkResult.Valid -> {
+            // Le QR pointe sur le relais : on RÉSOUT d'abord (sonde du pack local)
+            // → la WebView ne s'ouvre qu'une fois le mode connu (pas de faux
+            // timeout du chien de garde pendant la sonde).
+            val resolving = event.resolve && result.relayed
+            state.copy(
+                status = if (resolving) DrawStatus.RESOLVING else DrawStatus.LOADING,
+                url = if (resolving) null else result.url,
+                token = result.token,
+                lastUrl = result.url,
+                language = DrawLink.languageOf(result.url),
+                mode = when {
+                    resolving -> null
+                    result.relayed -> DrawMode.RELAY
+                    else -> DrawMode.DIRECT
+                },
+                relayUrl = if (result.relayed) result.url else null,
+                directUrl = if (result.relayed) null else result.url,
+                switched = false,
+                notice = null,
+                message = null,
+                pasted = "",
+            )
+        }
 
         // Lien refusé : ni la WebView ni le dernier lien ne changent.
         is DrawLinkResult.Invalid -> state.copy(message = result.message)
+    }
+
+    is DrawEvent.Resolved -> when {
+        state.status != DrawStatus.RESOLVING -> state
+        // Résolution périmée (un autre lien a été ouvert entre-temps).
+        event.token != null && event.token != state.token -> state
+        else -> state.copy(
+            status = DrawStatus.LOADING,
+            url = event.resolution.url,
+            mode = event.resolution.mode,
+            directUrl = event.resolution.directUrl ?: state.directUrl,
+            notice = event.resolution.notice,
+            message = null,
+        )
     }
 
     is DrawEvent.PageLoaded -> when (state.status) {
@@ -207,7 +373,7 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
     is DrawEvent.PageHttpError -> if (state.url == null) {
         state
     } else {
-        state.copy(
+        fallbackToDirect(state, event.code) ?: state.copy(
             status = DrawStatus.ERROR,
             message = drawHttpErrorMessage(
                 code = event.code,
@@ -220,7 +386,30 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
     is DrawEvent.PageNetworkError -> if (state.url == null) {
         state
     } else {
-        state.copy(status = DrawStatus.ERROR, message = DrawFailure.NETWORK.message)
+        fallbackToRelay(state)
+            ?: state.copy(status = DrawStatus.ERROR, message = DrawFailure.NETWORK.message)
+    }
+
+    is DrawEvent.PageSslError -> if (state.url == null) {
+        state
+    } else {
+        // Un certificat refusé sur le pack LOCAL est un échec de chargement du
+        // direct : le relais AI-Helper (certificat valide) reste joignable.
+        fallbackToRelay(state)
+            ?: state.copy(status = DrawStatus.ERROR, message = DrawFailure.TLS.message)
+    }
+
+    is DrawEvent.PageRendererGone -> if (state.url == null) {
+        state
+    } else {
+        state.copy(status = DrawStatus.ERROR, message = DrawFailure.RENDERER.message)
+    }
+
+    is DrawEvent.PageTimeout -> if (state.url == null) {
+        state
+    } else {
+        fallbackToRelay(state)
+            ?: state.copy(status = DrawStatus.ERROR, message = DrawFailure.TIMEOUT.message)
     }
 
     is DrawEvent.PageExpired -> if (state.url == null) {
@@ -234,12 +423,19 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
         url = null,
         token = null,
         message = null,
+        mode = null,
+        relayUrl = null,
+        directUrl = null,
+        switched = false,
+        notice = null,
     )
 
+    // Réessayer recharge le MÊME lien : la bascule automatique déjà consommée
+    // n'est PAS réarmée (une seule bascule par lien).
     is DrawEvent.Retry -> if (state.url == null) {
         state
     } else {
-        state.copy(status = DrawStatus.LOADING, message = null)
+        state.copy(status = DrawStatus.LOADING, message = null, notice = null)
     }
 
     is DrawEvent.ScanUnavailable -> state.copy(

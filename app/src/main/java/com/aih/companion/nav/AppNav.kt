@@ -65,7 +65,13 @@ import kotlinx.coroutines.launch
 fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
     val appVm: AppViewModel = remember { AppViewModel(app.prefs, AppNet.normal) }
     val galleryVm: GalleryViewModel = remember { GalleryViewModel(app.galleryRepository()) }
-    val drawVm: DrawViewModel = remember { DrawViewModel(app.prefs) }
+    val drawProbe = remember { app.drawProbe() }
+    val drawVm: DrawViewModel = remember {
+        DrawViewModel(
+            prefs = app.prefs,
+            probe = { url, timeoutMs -> drawProbe.probe(url, timeoutMs) },
+        )
+    }
     val chatVm: ChatViewModel = remember { ChatViewModel(app.chatRepository(), app.prefs) }
     val monitorVm: MonitorViewModel = remember { MonitorViewModel(app.monitorRepository()) }
 
@@ -104,6 +110,8 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
             onPairCancelled = { appVm.onPairCancelled() },
             onPairCameraDenied = { appVm.onPairCameraDenied() },
             onPairScannerUnavailable = { appVm.onPairScannerUnavailable() },
+            onPreferDirectChange = { enabled -> appVm.setPreferDirect(enabled) },
+            onDrawDirectUrlChange = { url -> appVm.setDrawDirectUrl(url) },
         )
         return
     }

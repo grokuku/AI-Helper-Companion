@@ -71,6 +71,23 @@ object AppNet {
             .build()
     }
 
+    /**
+     * Client de SONDAGE du pack ComfyUI (mode direct de l'onglet Dessin).
+     *
+     * Aucun intercepteur Bearer : la clé de l'app ne sort JAMAIS vers un autre
+     * serveur qu'AI-Helper. Aucune redirection suivie : un portail de connexion
+     * qui redirige vers sa page de login n'est pas « le pack répond ». Les
+     * délais courts (≈1,2 s) sont posés PAR REQUÊTE par le sondage lui-même.
+     */
+    val pack: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
+            .build()
+    }
+
     /** Client isolé pour les tests JVM (aucun état statique partagé). */
     fun testClient(key: String = ""): OkHttpClient =
         OkHttpClient.Builder()

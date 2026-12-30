@@ -11,6 +11,7 @@ import com.aih.companion.data.gallery.GalleryApi
 import com.aih.companion.data.gallery.GalleryRepository
 import com.aih.companion.data.monitor.MonitorApi
 import com.aih.companion.data.monitor.MonitorRepository
+import com.aih.companion.feature.draw.DrawPackProbe
 
 /**
  * Assemblage des dépendances (service locator minimal, sans DI framework).
@@ -45,4 +46,11 @@ class AppGraph(context: Context) {
      */
     fun monitorRepository(): MonitorRepository =
         MonitorApi(AppNet.normal) { prefs.read().baseUrl }
+
+    /**
+     * Sonde du pack ComfyUI (onglet Dessin, mode direct sur le réseau local) :
+     * `GET {adresse_saisie}/aih/draw-session/<jeton>` sur le client SANS Bearer
+     * ([AppNet.pack]) — la clé de l'app ne sort jamais vers le pack.
+     */
+    fun drawProbe(): DrawPackProbe = DrawPackProbe(AppNet.pack)
 }

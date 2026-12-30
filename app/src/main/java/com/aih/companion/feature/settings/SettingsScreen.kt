@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -37,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -46,6 +48,8 @@ import androidx.core.content.ContextCompat
 import com.aih.companion.BuildConfig
 import com.aih.companion.core.prefs.AppSettings
 import com.aih.companion.core.prefs.TransportMode
+import com.aih.companion.feature.draw.DirectBaseResult
+import com.aih.companion.feature.draw.DrawResolver
 import com.aih.companion.nav.SessionUiState
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -56,9 +60,15 @@ import com.journeyapps.barcodescanner.ScanOptions
  * « Tester », bouton « Connecter par QR » (scan du QR d'appairage : URL + jeton
  * pré-remplis puis vérifiés par `GET /api/auth/me`) et compte connecté.
  *
+ * Une section « Dessin » porte les réglages du mode DIRECT de l'onglet Dessin :
+ * l'adresse du pack ComfyUI sur le réseau local (saisie par l'utilisateur, aucune
+ * découverte LAN) et la case « Préférer le direct sur le réseau local ».
+ *
  * @param locked vrai quand l'accès n'est pas autorisé : onglets masqués, aucun
  *               retour possible (l'écran EST la garde d'entrée).
  * @param pair état de l'appairage par QR code.
+ * @param onPreferDirectChange case « Préférer le direct » (enregistrée aussitôt).
+ * @param onDrawDirectUrlChange adresse du pack ComfyUI local (enregistrée à la frappe).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,6 +84,8 @@ fun SettingsScreen(
     onPairCancelled: () -> Unit = {},
     onPairCameraDenied: () -> Unit = {},
     onPairScannerUnavailable: () -> Unit = {},
+    onPreferDirectChange: (Boolean) -> Unit = {},
+    onDrawDirectUrlChange: (String) -> Unit = {},
 ) {
     var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
@@ -215,6 +227,13 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            DrawDirectSettings(
+                preferDirect = settings.preferDirect,
+                drawDirectUrl = settings.drawDirectUrl,
+                onPreferDirectChange = onPreferDirectChange,
+                onDrawDirectUrlChange = onDrawDirectUrlChange,
+            )
+
             OutlinedButton(
                 onClick = requestPairScan,
                 enabled = !pair.busy,
@@ -256,6 +275,69 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
+}
+
+/**
+ * Réglages du mode DIRECT de l'onglet Dessin.
+ *
+ * L'app ne fait AUCUNE découverte réseau : c'est l'utilisateur qui saisit
+ * l'adresse de son pack ComfyUI sur son réseau local (ex. `http://192.168.1.20:8188`).
+ * Au moment d'ouvrir un lien de dessin, l'app sonde
+ * `GET {adresse}/aih/draw-session/<jeton>` (≤ 1,2 s) : 200 → direct, sinon relais.
+ * Les deux réglages sont enregistrés AU FIL DE LA SAISIE (pas de bouton
+ * « Enregistrer » à côté) et relus par l'onglet Dessin à chaque ouverture.
+ */
+@Composable
+private fun DrawDirectSettings(
+    preferDirect: Boolean,
+    drawDirectUrl: String,
+    onPreferDirectChange: (Boolean) -> Unit,
+    onDrawDirectUrlChange: (String) -> Unit,
+) {
+    // État local : l'adresse est gardée TELLE QUE saisie (la normalisation est
+    // faite à la résolution) pour ne pas effacer un « / » en cours de frappe.
+    var url by remember(drawDirectUrl) { mutableStateOf(drawDirectUrl) }
+    val check = DrawResolver.parseBase(url)
+
+    Text("Dessin", style = MaterialTheme.typography.titleSmall)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            checked = preferDirect,
+            onCheckedChange = { onPreferDirectChange(it) },
+        )
+        Text(
+            text = "Préférer le direct sur le réseau local",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(start = 4.dp),
+        )
+    }
+
+    OutlinedTextField(
+        value = url,
+        onValueChange = {
+            url = it
+            onDrawDirectUrlChange(it)
+        },
+        label = { Text("Adresse de mon ComfyUI sur le réseau local") },
+        placeholder = { Text("http://192.168.1.20:8188") },
+        singleLine = true,
+        isError = check is DirectBaseResult.Invalid,
+        supportingText = {
+            val hint = when (check) {
+                is DirectBaseResult.Invalid -> check.message
+                is DirectBaseResult.Blank ->
+                    "Vide : l'app passe par le relais AI-Helper (ou le tunnel)."
+                is DirectBaseResult.Ok ->
+                    "Sonde : GET ${check.baseUrl}/aih/draw-session/<jeton> (≤ 1,2 s)."
+            }
+            Text(hint, style = MaterialTheme.typography.bodySmall)
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

@@ -65,6 +65,56 @@ class AppPrefsTest {
         assertEquals(TransportMode.PROXY, appPrefs(store).read().transportMode)
     }
 
+    // ── réglages du mode DIRECT de l'onglet Dessin ──────────────────────────
+
+    @Test
+    fun le_direct_du_dessin_est_prefere_par_defaut_et_sans_adresse() {
+        val settings = appPrefs().read()
+        assertEquals("aucune adresse de pack saisie", "", settings.drawDirectUrl)
+        assertTrue("« Préférer le direct sur le réseau local » : défaut ON", settings.preferDirect)
+        assertEquals(0L, appPrefs().getDirectKoUntil())
+    }
+
+    @Test
+    fun adresse_du_pack_et_preference_du_direct_font_un_aller_retour() {
+        val store = InMemoryKeyValueStore()
+        val prefs = appPrefs(store)
+        prefs.setDrawDirectUrl("  http://192.168.1.20:8188  ")
+        prefs.setPreferDirect(false)
+        assertEquals("http://192.168.1.20:8188", prefs.getDrawDirectUrl())
+        assertEquals("l'adresse est gardée TELLE QUE saisie", "http://192.168.1.20:8188", store.getString(AppPrefs.KEY_DRAW_DIRECT_URL))
+        assertFalse(prefs.getPreferDirect())
+
+        // Effacer l'adresse retire la clé (retour au relais).
+        prefs.setDrawDirectUrl("   ")
+        assertEquals("", prefs.getDrawDirectUrl())
+        assertTrue(prefs.read().drawDirectUrl.isEmpty())
+
+        // Le snapshot complet porte les deux réglages.
+        prefs.write(AppSettings(drawDirectUrl = "http://10.0.0.5:8188", preferDirect = true))
+        assertEquals("http://10.0.0.5:8188", prefs.read().drawDirectUrl)
+        assertTrue(prefs.read().preferDirect)
+    }
+
+    @Test
+    fun le_KO_du_direct_est_memorise_puis_efface_avec_les_reglages() {
+        val store = InMemoryKeyValueStore()
+        val prefs = appPrefs(store)
+        prefs.setDirectKoUntil(1_000_000L)
+        assertEquals(1_000_000L, prefs.getDirectKoUntil())
+        prefs.setDirectKoUntil(0L)
+        assertEquals(0L, prefs.getDirectKoUntil())
+        assertFalse("échéance nulle ⇒ clé retirée", store.snapshot().containsKey(AppPrefs.KEY_DIRECT_KO_UNTIL))
+
+        prefs.setDrawDirectUrl("http://192.168.1.20:8188")
+        prefs.setPreferDirect(false)
+        prefs.setDirectKoUntil(42L)
+        prefs.clear()
+        assertEquals("", prefs.getDrawDirectUrl())
+        assertTrue("défaut ON après effacement", prefs.getPreferDirect())
+        assertEquals(0L, prefs.getDirectKoUntil())
+    }
+
     @Test
     fun dernier_onglet_et_effacement() {
         val store = InMemoryKeyValueStore()

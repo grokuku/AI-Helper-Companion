@@ -22,6 +22,13 @@ data class AppSettings(
     val transportMode: TransportMode = TransportMode.PROXY,
     val presetId: String = "",
     val lastTab: String = AppPrefs.DEFAULT_TAB,
+    /**
+     * Adresse du pack ComfyUI sur le réseau local (onglet Dessin, mode direct),
+     * saisie par l'utilisateur (ex. `http://192.168.1.20:8188`). Vide = relais.
+     */
+    val drawDirectUrl: String = "",
+    /** « Préférer le direct sur le réseau local » (défaut ON). */
+    val preferDirect: Boolean = true,
 ) {
     /** Vrai quand l'app peut parler à AI-Helper (URL + clé renseignées). */
     val configured: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank()
@@ -44,6 +51,8 @@ class AppPrefs(private val store: KeyValueStore) {
         transportMode = TransportMode.fromKey(store.getString(KEY_TRANSPORT)),
         presetId = (store.getString(KEY_PRESET_ID) ?: "").trim(),
         lastTab = store.getString(KEY_LAST_TAB) ?: DEFAULT_TAB,
+        drawDirectUrl = (store.getString(KEY_DRAW_DIRECT_URL) ?: "").trim(),
+        preferDirect = store.getString(KEY_PREFER_DIRECT) != "0",
     )
 
     fun write(settings: AppSettings) {
@@ -53,6 +62,11 @@ class AppPrefs(private val store: KeyValueStore) {
         store.putString(KEY_TRANSPORT, settings.transportMode.name)
         store.putString(KEY_PRESET_ID, settings.presetId.trim())
         store.putString(KEY_LAST_TAB, settings.lastTab)
+        // L'adresse du pack est gardée TELLE QUE saisie (la normalisation est
+        // faite à la résolution : taper un « / » ne doit pas être effacé sous
+        // les doigts de l'utilisateur).
+        setDrawDirectUrl(settings.drawDirectUrl)
+        setPreferDirect(settings.preferDirect)
     }
 
     fun setLastTab(tabKey: String) {
@@ -80,6 +94,36 @@ class AppPrefs(private val store: KeyValueStore) {
         if (clean.isEmpty()) store.remove(KEY_LAST_DRAW_URL) else store.putString(KEY_LAST_DRAW_URL, clean)
     }
 
+    /**
+     * Adresse du pack ComfyUI sur le réseau local (onglet Dessin, mode direct).
+     * Vide = aucune tentative directe : l'app utilise le relais (le QR).
+     */
+    fun getDrawDirectUrl(): String = (store.getString(KEY_DRAW_DIRECT_URL) ?: "").trim()
+
+    fun setDrawDirectUrl(raw: String) {
+        val clean = raw.trim()
+        if (clean.isEmpty()) store.remove(KEY_DRAW_DIRECT_URL) else store.putString(KEY_DRAW_DIRECT_URL, clean)
+    }
+
+    /** « Préférer le direct sur le réseau local » (défaut ON). */
+    fun getPreferDirect(): Boolean = store.getString(KEY_PREFER_DIRECT) != "0"
+
+    fun setPreferDirect(enabled: Boolean) {
+        store.putString(KEY_PREFER_DIRECT, if (enabled) "1" else "0")
+    }
+
+    /**
+     * Échéance (ms) jusqu'à laquelle le direct est connu KO sur ce réseau :
+     * après un échec de chargement en direct, la sonde n'est plus tentée
+     * pendant 5 minutes (l'app va droit au relais). 0 = aucun échec mémorisé.
+     */
+    fun getDirectKoUntil(): Long =
+        (store.getString(KEY_DIRECT_KO_UNTIL) ?: "").trim().toLongOrNull() ?: 0L
+
+    fun setDirectKoUntil(untilMs: Long) {
+        if (untilMs <= 0L) store.remove(KEY_DIRECT_KO_UNTIL) else store.putString(KEY_DIRECT_KO_UNTIL, untilMs.toString())
+    }
+
     fun clear() {
         store.remove(KEY_BASE_URL)
         store.remove(KEY_API_KEY)
@@ -88,6 +132,9 @@ class AppPrefs(private val store: KeyValueStore) {
         store.remove(KEY_PRESET_ID)
         store.remove(KEY_LAST_TAB)
         store.remove(KEY_LAST_DRAW_URL)
+        store.remove(KEY_DRAW_DIRECT_URL)
+        store.remove(KEY_PREFER_DIRECT)
+        store.remove(KEY_DIRECT_KO_UNTIL)
     }
 
     companion object {
@@ -100,5 +147,8 @@ class AppPrefs(private val store: KeyValueStore) {
         const val KEY_PRESET_ID = "preset_id"
         const val KEY_LAST_TAB = "last_tab"
         const val KEY_LAST_DRAW_URL = "last_draw_url"
+        const val KEY_DRAW_DIRECT_URL = "draw_direct_url"
+        const val KEY_PREFER_DIRECT = "draw_prefer_direct"
+        const val KEY_DIRECT_KO_UNTIL = "draw_direct_ko_until"
     }
 }
