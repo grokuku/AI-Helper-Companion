@@ -43,6 +43,7 @@ import com.aih.companion.core.net.AppNet
 import com.aih.companion.core.net.errorText
 import com.aih.companion.feature.chat.ChatScreen
 import com.aih.companion.feature.chat.ChatViewModel
+import com.aih.companion.feature.draw.DrawCanvasViewModel
 import com.aih.companion.feature.draw.DrawScreen
 import com.aih.companion.feature.draw.DrawViewModel
 import com.aih.companion.feature.gallery.GalleryScreen
@@ -72,6 +73,8 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
             probe = { url, timeoutMs -> drawProbe.probe(url, timeoutMs) },
         )
     }
+    // Canvas de dessin NATIF (aucune WebView) : état conservé entre les onglets.
+    val drawCanvasVm: DrawCanvasViewModel = remember { DrawCanvasViewModel(app.drawCanvasApi()) }
     val chatVm: ChatViewModel = remember { ChatViewModel(app.chatRepository(), app.prefs) }
     val monitorVm: MonitorViewModel = remember { MonitorViewModel(app.monitorRepository()) }
 
@@ -190,7 +193,7 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
             when (nav.tab) {
                 AppTab.GALLERY -> GalleryScreen(vm = galleryVm, baseUrl = settings.baseUrl)
                 AppTab.CHAT -> ChatScreen(vm = chatVm)
-                AppTab.DRAW -> DrawScreen(vm = drawVm)
+                AppTab.DRAW -> DrawScreen(vm = drawVm, canvasVm = drawCanvasVm)
                 AppTab.MONITOR -> MonitorScreen(vm = monitorVm)
             }
         }

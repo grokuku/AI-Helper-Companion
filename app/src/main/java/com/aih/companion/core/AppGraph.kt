@@ -11,6 +11,7 @@ import com.aih.companion.data.gallery.GalleryApi
 import com.aih.companion.data.gallery.GalleryRepository
 import com.aih.companion.data.monitor.MonitorApi
 import com.aih.companion.data.monitor.MonitorRepository
+import com.aih.companion.feature.draw.DrawCanvasApi
 import com.aih.companion.feature.draw.DrawPackProbe
 
 /**
@@ -53,4 +54,11 @@ class AppGraph(context: Context) {
      * ([AppNet.pack]) — la clé de l'app ne sort jamais vers le pack.
      */
     fun drawProbe(): DrawPackProbe = DrawPackProbe(AppNet.pack)
+
+    /**
+     * Appels HTTP du dessin NATIF (onglet Dessin) : même client SANS Bearer que
+     * la sonde ([AppNet.pack]) — les routes de dessin sont publiques par jeton
+     * et la clé de l'app ne doit jamais partir vers le pack.
+     */
+    fun drawCanvasApi(): DrawCanvasApi = DrawCanvasApi(AppNet.pack)
 }

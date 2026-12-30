@@ -1,0 +1,185 @@
+package com.aih.companion.feature.draw
+
+import com.aih.companion.core.net.ApiResult
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+/**
+ * Appels HTTP du dessin natif (MockWebServer) : se signaler, lire la session /
+ * la cible, récupérer l'image de départ, envoyer le PNG en multipart.
+ */
+class DrawCanvasApiTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var api: DrawCanvasApi
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        api = DrawCanvasApi(
+            OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build()
+        )
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun url(path: String): String = server.url(path).toString()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> okValue(result: ApiResult<T>): T = (result as ApiResult.Ok<T>).value
+
+    // ── ouverture : l'image de la session (elle CONNECTE la session) ────────
+
+    @Test
+    fun l_image_connecte_la_session_et_rend_ses_octets_sans_bearer() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3)
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(png)))
+        val result = api.fetchImage(url("/aih/draw/tok123/image"))
+        assertArrayEquals(png, okValue(result))
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/aih/draw/tok123/image", request.path)
+        assertEquals("aucun Bearer sur la route du dessin", null, request.getHeader("Authorization"))
+    }
+
+    @Test
+    fun un_204_est_un_canvas_vierge_pas_une_erreur() {
+        server.enqueue(MockResponse().setResponseCode(204))
+        val result = api.fetchImage(url("/api/comfy/draw/tok123/image"))
+        assertTrue(result is ApiResult.Ok<*>)
+        assertNull("204 ⇒ aucune image ⇒ canvas vierge", okValue(result))
+    }
+
+    @Test
+    fun un_404_ou_un_410_de_l_image_est_une_erreur_http_qualifiee() {
+        server.enqueue(MockResponse().setResponseCode(410).setBody("""{"error":"cette session de dessin a expiré"}"""))
+        val expired = api.fetchImage(url("/aih/draw/tok123/image"))
+        assertTrue(expired is ApiResult.HttpError)
+        assertEquals(410, (expired as ApiResult.HttpError).code)
+        assertTrue(expired.message.contains("expiré"))
+
+        server.enqueue(
+            MockResponse().setResponseCode(502)
+                .setHeader("X-AIH-Reason", "pack_unreachable")
+                .setBody("""{"error":"pack injoignable"}""")
+        )
+        val relayed = api.fetchImage(url("/api/comfy/draw/tok123/image"))
+        assertEquals("pack_unreachable", (relayed as ApiResult.HttpError).reason)
+    }
+
+    // ── session ────────────────────────────────────────────────────────────
+
+    @Test
+    fun en_direct_la_session_donne_la_cible_et_les_reglages() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"width":1024,"height":768,"mode":"crop","state":"pending",
+                    "settings":{"model_type":"Megapixels","use_hd":true,"megapixels":1.0,
+                                "multiple_of":64,"aspect_ratio":"4:3","orientation":false}}"""
+            )
+        )
+        val targets = DrawTransport.targets(url("/aih/draw/tok123?l=fr"))!!
+        val info = okValue(api.session(targets))
+        assertEquals(1024, info.width)
+        assertEquals(768, info.height)
+        assertEquals(DrawResizeMode.CROP, info.resizeMode)
+        assertEquals("true", info.settings["use_hd"])
+        assertEquals("/aih/draw-session/tok123", server.takeRequest().path)
+    }
+
+    @Test
+    fun derriere_le_relais_la_cible_vient_de_node_image_size() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"width":512,"height":768}"""))
+        val targets = DrawTransport.targets(url("/api/comfy/draw/tok123?l=fr"))!!
+        assertNull(targets.sessionUrl)
+        val info = okValue(api.session(targets))
+        assertEquals(512, info.width)
+        assertEquals(768, info.height)
+        assertEquals(DrawResizeMode.LETTERBOX, info.resizeMode)
+        assertTrue("aucun réglage connu derrière le relais", info.settings.isEmpty())
+        assertEquals("/api/comfy/draw/tok123/node-image/size", server.takeRequest().path)
+    }
+
+    @Test
+    fun une_reponse_de_session_illisible_est_un_echec() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("pas du json"))
+        val targets = DrawTransport.targets(url("/aih/draw/tok123"))!!
+        assertTrue(api.session(targets) is ApiResult.Failure)
+    }
+
+    // ── envoi multipart ────────────────────────────────────────────────────
+
+    @Test
+    fun l_envoi_poste_un_multipart_avec_le_png_le_mode_et_les_reglages() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"name":"img_ab12.png","rev":3,"width":512,"height":512,"mode":"crop"}"""
+            )
+        )
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 9, 9)
+        val fields = DrawTransport.multipartFields(
+            DrawResizeMode.CROP,
+            mapOf("model_type" to "Megapixels", "megapixels" to "1"),
+        )
+        val upload = okValue(api.upload(url("/api/comfy/draw/tok123"), png, fields))
+        assertEquals("img_ab12.png", upload.name)
+        assertEquals(512, upload.width)
+        assertEquals("crop", upload.mode)
+
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/comfy/draw/tok123", request.path)
+        assertTrue(
+            request.getHeader("Content-Type")!!.startsWith("multipart/form-data"),
+        )
+        val body = request.body.clone().readUtf8()
+        assertTrue("champ fichier 'data'", body.contains("name=\"data\""))
+        assertTrue("nom de fichier", body.contains("filename=\"drawing.png\""))
+        assertTrue("type PNG", body.contains("image/png"))
+        assertTrue("le mode choisi part avec l'image", body.contains("name=\"resize_mode\"") && body.contains("crop"))
+        assertTrue("les réglages connus partent aussi", body.contains("name=\"model_type\"") && body.contains("Megapixels"))
+        assertTrue("contenu binaire du PNG présent", body.contains("PNG"))
+    }
+
+    @Test
+    fun un_envoi_refuse_remonte_le_code_et_le_motif() {
+        server.enqueue(
+            MockResponse().setResponseCode(410)
+                .setHeader("X-AIH-Reason", "token_invalid")
+                .setBody("""{"error":"ce lien de dessin a déjà été utilisé","state":"done"}""")
+        )
+        val result = api.upload(url("/aih/draw/tok123"), byteArrayOf(1, 2, 3), emptyList())
+        assertTrue(result is ApiResult.HttpError)
+        val error = result as ApiResult.HttpError
+        assertEquals(410, error.code)
+        assertEquals("token_invalid", error.reason)
+        assertFalse(error.message.isBlank())
+    }
+
+    @Test
+    fun un_serveur_injoignable_est_un_echec_reseau() {
+        server.shutdown()
+        val result = api.fetchImage(url("/aih/draw/tok123/image"))
+        assertTrue(result is ApiResult.Failure)
+        assertNotNull(result)
+    }
+}

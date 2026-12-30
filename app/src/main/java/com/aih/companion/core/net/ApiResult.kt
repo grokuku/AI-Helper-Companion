@@ -6,7 +6,16 @@ sealed class ApiResult<out T> {
     data class Ok<T>(val value: T) : ApiResult<T>()
 
     /** Le serveur a répondu, mais en erreur (4xx/5xx). */
-    data class HttpError(val code: Int, val message: String) : ApiResult<Nothing>()
+    data class HttpError(
+        val code: Int,
+        val message: String,
+        /**
+         * Motif machine de l'en-tête `X-AIH-Reason` (relais AI-Helper), sinon
+         * `null`. Permet à l'appelant de qualifier un code ambigu (un 502 du
+         * relais peut être « pack_injoignable » ou « pack_redirect »).
+         */
+        val reason: String? = null,
+    ) : ApiResult<Nothing>()
 
     /** Pas de réponse exploitable : réseau coupé, timeout, corps illisible. */
     data class Failure(val message: String) : ApiResult<Nothing>()

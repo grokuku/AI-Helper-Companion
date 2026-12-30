@@ -1,0 +1,197 @@
+package com.aih.companion.feature.draw
+
+import com.aih.companion.core.net.Json
+import org.json.JSONObject
+import java.net.URI
+import java.net.URISyntaxException
+
+/**
+ * Adresses réseau d'une session de dessin ouverte (contrat du pack : il n'y a
+ * PLUS de page web à charger, le dessin est natif).
+ *
+ * Deux formes, symétriques (aucune n'est privilégiée par l'écran) :
+ *
+ *  - DIRECT (le pack ComfyUI sur le réseau local) :
+ *      GET  {origine}/aih/draw/<jeton>/image      → CONNECTE la session (QR masqué)
+ *                                                   et rend l'image à retoucher
+ *                                                   (204 = aucune image, 404/410 = morte)
+ *      GET  {origine}/aih/draw-session/<jeton>    → état (cible + réglages de la node)
+ *      GET  {origine}/aih/node-image/size?...     → taille cible
+ *      POST {origine}/aih/draw/<jeton>            → envoi du PNG (multipart, MULTI-ENVOI)
+ *  - RELAIS AI-Helper (public par jeton, aucun Bearer) :
+ *      GET  {origine}/api/comfy/draw/<jeton>/image            → image (et connexion)
+ *      GET  {origine}/api/comfy/draw/<jeton>/node-image/size  → taille cible
+ *      POST {origine}/api/comfy/draw/<jeton>                  → envoi du PNG
+ *
+ * Le jeton reste TOUJOURS dans le chemin : jamais de jeton en paramètre (il ne
+ * doit pas se retrouver dans un journal d'accès de proxy).
+ */
+data class DrawTargets(
+    val token: String,
+    val relayed: Boolean,
+    /** `POST` multipart du PNG final (la session peut resservir : multi-envoi). */
+    val uploadUrl: String,
+    /** `GET` de la taille cible `{width, height}`. */
+    val sizeUrl: String,
+    /** `GET` de l'image courante : CONNECTE la session (204 = aucune image). */
+    val imageUrl: String,
+    /** `GET` de l'état de la session (cible + réglages) — DIRECT seulement. */
+    val sessionUrl: String?,
+)
+
+/** Session de dessin telle que le pack la décrit (`GET /aih/draw-session/<jeton>`). */
+data class DrawSessionInfo(
+    val width: Int,
+    val height: Int,
+    val resizeMode: DrawResizeMode,
+    val settings: Map<String, String>,
+    /** `pending` / `connected` / `done` / `expired`, `null` si absent. */
+    val state: String? = null,
+)
+
+/** Champs texte du multipart que le pack comprend (`node_image.RESOLUTION_WIDGETS` + `aspect_ratio`). */
+val DRAW_RESOLUTION_FIELDS: List<String> =
+    listOf("model_type", "use_hd", "megapixels", "multiple_of", "aspect_ratio", "orientation")
+
+/**
+ * Construction d'URL, lecture des réponses JSON et champs multipart du dessin
+ * natif — fonctions PURES, testables en JVM (aucun appel réseau ici).
+ */
+object DrawTransport {
+
+    const val RELAY_PREFIX = "/api/comfy/draw/"
+    const val DIRECT_PREFIX = "/aih/draw/"
+    const val SESSION_PREFIX = "/aih/draw-session/"
+    const val SIZE_PATH = "/aih/node-image/size"
+    const val SIZE_SUFFIX = "/node-image/size"
+    const val IMAGE_SUFFIX = "/image"
+
+    /** Nom du champ du fichier PNG dans le multipart (le pack lit `data`). */
+    const val FIELD_DATA = "data"
+    const val FIELD_RESIZE_MODE = "resize_mode"
+
+    /** Nom du fichier joint (le pack impose de toute façon le nom de la session). */
+    const val FILE_NAME = "drawing.png"
+
+    /**
+     * Cibles réseau d'une URL de dessin validée (QR scanné ou lien collé).
+     * `null` si le lien n'est pas un lien de dessin AIH valide.
+     */
+    fun targets(url: String?): DrawTargets? {
+        val valid = DrawLink.validate(url.orEmpty()) as? DrawLinkResult.Valid ?: return null
+        val uri: URI = try {
+            URI(valid.url)
+        } catch (e: URISyntaxException) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val authority = uri.rawAuthority.orEmpty()
+        if (scheme.isEmpty() || authority.isEmpty()) return null
+        val origin = "$scheme://$authority"
+        val token = valid.token
+        return if (valid.relayed) {
+            val base = "$origin$RELAY_PREFIX$token"
+            DrawTargets(
+                token = token,
+                relayed = true,
+                uploadUrl = base,
+                sizeUrl = "$base$SIZE_SUFFIX",
+                imageUrl = "$base$IMAGE_SUFFIX",
+                sessionUrl = null,
+            )
+        } else {
+            val base = "$origin$DIRECT_PREFIX$token"
+            DrawTargets(
+                token = token,
+                relayed = false,
+                uploadUrl = base,
+                sizeUrl = "$origin$SIZE_PATH",
+                imageUrl = "$base$IMAGE_SUFFIX",
+                sessionUrl = "$origin$SESSION_PREFIX$token",
+            )
+        }
+    }
+
+    /**
+     * Lit la réponse de `GET {base}/aih/node-image/size` (`{"width":…, "height":…}`).
+     * `null` si la réponse est illisible ou décrit une taille nulle.
+     */
+    fun parseSize(raw: String?): Pair<Int, Int>? {
+        val obj = parseObject(raw) ?: return null
+        val width = Json.int(obj, "width", 0)
+        val height = Json.int(obj, "height", 0)
+        return if (width > 0 && height > 0) width to height else null
+    }
+
+    /**
+     * Lit l'état d'une session (`GET /aih/draw-session/<jeton>`).
+     *
+     * `settings` est normalisé en `Map<String, String>` (les booléens et nombres
+     * JSON redeviennent les valeurs texte attendues par le pack : `true`,
+     * `1.0`, `1024`…).
+     */
+    fun parseSession(raw: String?): DrawSessionInfo? {
+        val obj = parseObject(raw) ?: return null
+        val width = Json.int(obj, "width", 0)
+        val height = Json.int(obj, "height", 0)
+        if (width <= 0 || height <= 0) return null
+        return DrawSessionInfo(
+            width = width,
+            height = height,
+            resizeMode = DrawResizeMode.fromWire(Json.strOrNull(obj, "mode")),
+            settings = parseSettings(Json.optObject(obj, "settings")),
+            state = Json.strOrNull(obj, "state"),
+        )
+    }
+
+    /**
+     * Champs texte du multipart : `resize_mode` TOUJOURS, plus les réglages de
+     * résolution de la node quand ils sont connus (relayés tels quels : le pack
+     * recalcule alors la même cible que la session). Les valeurs vides sont
+     * omises : le pack retombe sur les siens.
+     */
+    fun multipartFields(
+        resizeMode: DrawResizeMode,
+        settings: Map<String, String>,
+    ): List<Pair<String, String>> {
+        val fields = ArrayList<Pair<String, String>>(DRAW_RESOLUTION_FIELDS.size + 1)
+        for (name in DRAW_RESOLUTION_FIELDS) {
+            val value = settings[name]?.trim().orEmpty()
+            if (value.isNotEmpty()) fields.add(name to value)
+        }
+        fields.add(FIELD_RESIZE_MODE to resizeMode.wire)
+        return fields
+    }
+
+    private fun parseSettings(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (name in DRAW_RESOLUTION_FIELDS) {
+            if (!obj.has(name) || obj.isNull(name)) continue
+            val text = stringify(obj.opt(name))
+            if (text.isNotEmpty()) out[name] = text
+        }
+        return out
+    }
+
+    /** Valeur JSON → texte tel que le pack l'attend (`true`, `1.0`, `1024`, `1:1`). */
+    private fun stringify(value: Any?): String = when (value) {
+        null -> ""
+        is Boolean -> if (value) "true" else "false"
+        is Number -> {
+            val double = value.toDouble()
+            val integral = double == Math.rint(double)
+            if (integral) double.toLong().toString() else double.toString()
+        }
+        else -> value.toString().trim()
+    }
+
+    private fun parseObject(raw: String?): JSONObject? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            Json.parseObject(raw)
+        } catch (e: Exception) {
+            null
+        }
+    }
+}

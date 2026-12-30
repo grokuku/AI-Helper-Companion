@@ -11,10 +11,10 @@ enum class DrawStatus {
      */
     RESOLVING,
 
-    /** Page de dessin en cours de chargement dans la WebView. */
+    /** Session de dessin en cours de chargement (cible + image de départ). */
     LOADING,
 
-    /** Page de dessin affichée : l'utilisateur dessine puis envoie. */
+    /** Canvas natif affiché : l'utilisateur dessine puis envoie (multi-envoi). */
     READY,
 
     /** Échec (lien refusé, page expirée 410, réseau) : écran d'erreur + réessai. */
@@ -55,9 +55,9 @@ object DrawNotice {
 
 /** Causes d'échec de la page de dessin (messages français prêts à afficher). */
 enum class DrawFailure(val message: String) {
-    /** Jeton déjà consommé ou TTL écoulé : la page répond 410. */
+    /** Session expirée ou inconnue : le pack répond 410. */
     EXPIRED(
-        "Ce lien de dessin a expiré ou a déjà été utilisé (410). " +
+        "Cette session de dessin a expiré (410). " +
             "Relance la node AIH Phone Canvas pour obtenir un nouveau QR code."
     ),
 
@@ -100,13 +100,13 @@ enum class DrawFailure(val message: String) {
     ),
 
     /** Réponse HTTP en erreur autre que 410 (404, 5xx…). */
-    HTTP("Le serveur a refusé la page de dessin."),
+    HTTP("Le serveur a refusé la session de dessin."),
 
     /** Serveur injoignable (réseau coupé, Wi-Fi différent, serveur arrêté). */
-    NETWORK("Page de dessin injoignable : vérifie que le téléphone est sur le même réseau que le serveur."),
+    NETWORK("Serveur de dessin injoignable : vérifie que le téléphone est sur le même réseau que le serveur."),
 
-    /** Échec de rendu de la page (erreur de chargement générique). */
-    PAGE("La page de dessin n'a pas pu s'afficher."),
+    /** Échec d'ouverture du dessin (erreur générique). */
+    PAGE("Le dessin n'a pas pu s'ouvrir."),
 
     /**
      * Certificat refusé par la WebView (`onReceivedSslError`). Le défaut Android
@@ -131,7 +131,7 @@ enum class DrawFailure(val message: String) {
      * message qu'un écran vide.
      */
     TIMEOUT(
-        "La page de dessin ne s'est pas affichée à temps : vérifie que le " +
+        "La session de dessin ne s'est pas ouverte à temps : vérifie que le " +
             "téléphone joint le serveur, puis réessaie."
     ),
 }
@@ -209,15 +209,21 @@ data class DrawState(
     /** Message discret de bascule (affiché pendant le chargement). */
     val notice: String? = null,
 ) {
-    /** La WebView (et son voile de chargement) n'est composée que là. */
-    val webVisible: Boolean
+    /** L'écran de dessin NATIF (canvas Compose) n'est monté que là. */
+    val canvasVisible: Boolean
         get() = url != null && (status == DrawStatus.LOADING || status == DrawStatus.READY)
 
-    /** Résolution en cours (sonde du pack) : ni saisie ni WebView. */
+    /**
+     * Ancien nom de [canvasVisible] (l'écran de dessin était une WebView) : gardé
+     * pour ne pas casser les tests de la machine à états.
+     */
+    val webVisible: Boolean get() = canvasVisible
+
+    /** Résolution en cours (sonde du pack) : ni saisie ni canvas. */
     val resolving: Boolean get() = status == DrawStatus.RESOLVING
 
     /** Écran de saisie du lien (avec un éventuel message). */
-    val linkEntryVisible: Boolean get() = !webVisible && !resolving
+    val linkEntryVisible: Boolean get() = !canvasVisible && !resolving
 }
 
 /** Évènements de l'onglet Dessin. */
@@ -244,10 +250,10 @@ sealed class DrawEvent {
      */
     data class Resolved(val resolution: DrawResolution, val token: String? = null) : DrawEvent()
 
-    /** La WebView a fini de charger la page (page de dessin affichée). */
+    /** La session est prête (canvas natif affiché). */
     object PageLoaded : DrawEvent()
 
-    /** La WebView a reçu une réponse HTTP en erreur pour la page principale. */
+    /** Le serveur a répondu en erreur pour l'ouverture de la session. */
     data class PageHttpError(val code: Int, val reason: String? = null) : DrawEvent()
 
     /** La WebView n'a pas pu joindre le serveur / charger la page. */
