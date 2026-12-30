@@ -141,6 +141,25 @@ The versions are the ones already validated by the older test project
 Download the artifact from the Actions run page to install the test build
 (`adb install app-debug.apk`).
 
+### Stable signing (so the APK updates in place)
+
+Without configuration, `assembleDebug` signs the APK with the `debug.keystore`
+Gradle generates in `~/.android` — on a fresh GitHub runner that key is
+**regenerated on every run**, so the signature changes at each build and Android
+refuses to install the update over the previous app (uninstall/reinstall needed).
+
+Fix: a stable keystore kept in GitHub **secrets** (never in the public repo).
+
+1. `scripts/make-keystore.sh` — generates `~/aih-signing/release.keystore`
+   (PKCS12, alias `aih`, 10000 days) and prints the base64 + password.
+2. Create 3 repository secrets: `ANDROID_KEYSTORE_B64`,
+   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`aih`).
+3. The workflow decodes the keystore into `$RUNNER_TEMP/release.keystore` and
+   exports `ANDROID_KEYSTORE_FILE` / `ANDROID_KEYSTORE_PASSWORD` /
+   `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`; `app/build.gradle.kts` then signs
+   the **debug** build with it. Secrets missing → unchanged default debug signing
+   (local builds are unaffected either way).
+
 ## Notes
 
 - `network_security_config.xml` permits cleartext HTTP: the AI-Helper backend is

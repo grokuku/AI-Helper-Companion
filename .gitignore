@@ -16,6 +16,11 @@ app/release/
 app/debug/
 captures/
 
+# ── Secrets de signature (JAMAIS dans le dépôt public) ─
+*.keystore
+*.jks
+*.p12
+
 # ── Kotlin / Java ─────────────────────────────────────
 *.hprof
 .kotlin/

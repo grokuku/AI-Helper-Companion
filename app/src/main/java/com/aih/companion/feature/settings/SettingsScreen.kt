@@ -1,5 +1,9 @@
 package com.aih.companion.feature.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -20,32 +25,40 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.aih.companion.BuildConfig
 import com.aih.companion.core.prefs.AppSettings
 import com.aih.companion.core.prefs.TransportMode
 import com.aih.companion.nav.SessionUiState
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 /**
  * Écran Réglages : URL AI-Helper + clé API (masquée), mode de transport,
  * URL ComfyUI directe (visible seulement en DIRECT/AUTO), preset chat, bouton
- * « Tester » (health puis auth/me) et compte connecté.
+ * « Tester », bouton « Connecter par QR » (scan du QR d'appairage : URL + jeton
+ * pré-remplis puis vérifiés par `GET /api/auth/me`) et compte connecté.
  *
  * @param locked vrai quand l'accès n'est pas autorisé : onglets masqués, aucun
  *               retour possible (l'écran EST la garde d'entrée).
+ * @param pair état de l'appairage par QR code.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,6 +69,11 @@ fun SettingsScreen(
     onTest: (AppSettings) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    pair: PairState = PairState(),
+    onPairScan: (String) -> Unit = {},
+    onPairCancelled: () -> Unit = {},
+    onPairCameraDenied: () -> Unit = {},
+    onPairScannerUnavailable: () -> Unit = {},
 ) {
     var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
@@ -63,6 +81,53 @@ fun SettingsScreen(
     var mode by remember(settings.transportMode) { mutableStateOf(settings.transportMode) }
     var presetId by remember(settings.presetId) { mutableStateOf(settings.presetId) }
     var showKey by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+
+    // ── scan du QR d'appairage (même scanner zxing que l'onglet Dessin) ────
+    val pairScanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (contents.isNullOrBlank()) {
+            // Retour / annulation depuis la capture : aucun message d'erreur.
+            onPairCancelled()
+        } else {
+            onPairScan(contents)
+        }
+    }
+
+    val launchPairScan: () -> Unit = {
+        val options = ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("Scannez le QR d'appairage affiché dans AI-Helper")
+            .setBeepEnabled(false)
+            .setOrientationLocked(false)
+        try {
+            pairScanLauncher.launch(options)
+        } catch (e: Exception) {
+            // CaptureActivity indisponible : la saisie manuelle reste possible.
+            onPairScannerUnavailable()
+        }
+    }
+
+    val pairPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) launchPairScan() else onPairCameraDenied()
+    }
+
+    val requestPairScan: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) launchPairScan() else pairPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    // Pré-remplissage des champs dès qu'un QR valide est scanné : les
+    // préférences ne sont écrites qu'après vérification du jeton.
+    LaunchedEffect(pair.draft) {
+        val draft = pair.draft ?: return@LaunchedEffect
+        baseUrl = draft.baseUrl
+        apiKey = draft.token
+    }
 
     Scaffold(
         modifier = modifier,
@@ -150,6 +215,17 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            OutlinedButton(
+                onClick = requestPairScan,
+                enabled = !pair.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Filled.QrCodeScanner, contentDescription = null)
+                Text("Connecter par QR", modifier = Modifier.padding(start = 8.dp))
+            }
+
+            PairResult(pair)
+
             Button(
                 onClick = {
                     // settings.copy conserve lastTab (les champs ne le portent pas).
@@ -228,5 +304,44 @@ private fun SessionResult(session: SessionUiState) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * Retour de l'appairage par QR code : vérification en cours, erreur claire
+ * (QR refusé, 401, serveur injoignable, caméra) ou succès « Connecté à <hôte> ».
+ */
+@Composable
+private fun PairResult(pair: PairState) {
+    if (pair.busy) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(
+                text = "Vérification du QR d'appairage…",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+
+    pair.error?.let { message ->
+        if (!pair.busy) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+
+    pair.success?.let { message ->
+        Text(text = message, style = MaterialTheme.typography.bodyMedium)
+        val name = pair.draft?.name
+        if (!name.isNullOrBlank()) {
+            Text(
+                text = "Serveur : $name",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

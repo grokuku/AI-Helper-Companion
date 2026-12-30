@@ -5,11 +5,20 @@ import androidx.lifecycle.viewModelScope
 import com.aih.companion.core.auth.AuthApi
 import com.aih.companion.core.auth.AuthUser
 import com.aih.companion.core.auth.HealthInfo
+import com.aih.companion.core.net.ApiResult
 import com.aih.companion.core.net.AppNet
 import com.aih.companion.core.net.Http
 import com.aih.companion.core.net.errorText
 import com.aih.companion.core.prefs.AppPrefs
 import com.aih.companion.core.prefs.AppSettings
+import com.aih.companion.feature.settings.PairEvent
+import com.aih.companion.feature.settings.PairMessages
+import com.aih.companion.feature.settings.PairParseResult
+import com.aih.companion.feature.settings.PairPayload
+import com.aih.companion.feature.settings.PairState
+import com.aih.companion.feature.settings.parsePairPayload
+import com.aih.companion.feature.settings.reducePair
+import com.aih.companion.feature.settings.withPairing
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,8 +58,14 @@ class AppViewModel(
     private val _session = MutableStateFlow(SessionUiState())
     val session: StateFlow<SessionUiState> = _session.asStateFlow()
 
+    private val _pair = MutableStateFlow(PairState())
+    val pair: StateFlow<PairState> = _pair.asStateFlow()
+
     /** Jeton de vérification : une réponse périmée n'écrase pas la plus récente. */
     private var checkToken = 0
+
+    /** Génération de l'appairage : idem pour la vérification du jeton scanné. */
+    private var pairToken = 0
 
     init {
         val initial = prefs.read()
@@ -142,5 +157,107 @@ class AppViewModel(
             )
             dispatch(NavAction.CheckResult(gate))
         }
+    }
+
+    // ── appairage par QR code (écran Réglages) ─────────────────────────────
+
+    /**
+     * QR d'appairage scanné.
+     *
+     * 1. le contenu est validé par [parsePairPayload] (refus → message clair,
+     *    aucune requête, aucune préférence touchée) ;
+     * 2. le payload valide est exposé dans [pair] pour PRÉ-REMPLIR les champs
+     *    URL + clé (rien n'est enregistré à ce stade) ;
+     * 3. le jeton est vérifié par `GET /api/auth/me` : 200 → préférences
+     *    enregistrées + garde d'entrée autorisée ; sinon message d'erreur et
+     *    configuration existante intacte.
+     */
+    fun onPairScanned(raw: String) {
+        when (val parsed = parsePairPayload(raw)) {
+            is PairParseResult.Invalid ->
+                _pair.value = reducePair(_pair.value, PairEvent.Rejected(parsed.message))
+
+            is PairParseResult.Valid -> verifyPairing(parsed.payload)
+        }
+    }
+
+    /** Scan annulé (retour depuis la capture) : aucun message, rien ne change. */
+    fun onPairCancelled() {
+        _pair.value = reducePair(_pair.value, PairEvent.Cancelled)
+    }
+
+    /** Permission caméra refusée : message clair, aucun crash. */
+    fun onPairCameraDenied() {
+        _pair.value = reducePair(_pair.value, PairEvent.CameraDenied)
+    }
+
+    /** Aucune activité de capture disponible sur l'appareil. */
+    fun onPairScannerUnavailable() {
+        _pair.value = reducePair(_pair.value, PairEvent.ScannerUnavailable)
+    }
+
+    /** Efface le message d'appairage affiché. */
+    fun dismissPairMessage() {
+        _pair.value = reducePair(_pair.value, PairEvent.Dismissed)
+    }
+
+    private fun verifyPairing(payload: PairPayload) {
+        val token = ++pairToken
+        _pair.value = reducePair(
+            reducePair(_pair.value, PairEvent.Parsed(payload)),
+            PairEvent.VerifyStarted,
+        )
+
+        viewModelScope.launch {
+            // Le jeton du QR n'est pas encore dans les préférences : il est posé
+            // en en-tête par un intercepteur dédié (aucun état statique touché).
+            val api = AuthApi(pairClient(payload.token), payload.baseUrl)
+            val result = withContext(io) { api.me() }
+            if (token != pairToken) return@launch
+
+            val user = result.valueOrNull()
+            if (user != null) {
+                savePairing(payload)
+                _pair.value = reducePair(_pair.value, PairEvent.Verified)
+                _session.value = SessionUiState(testing = false, user = user)
+                dispatch(NavAction.CheckResult(AuthGate.AUTHORIZED))
+            } else {
+                _pair.value = reducePair(
+                    _pair.value,
+                    PairEvent.VerifyFailed(pairErrorText(result)),
+                )
+            }
+        }
+    }
+
+    /** Client de vérification : le jeton scanné prime sur la clé enregistrée. */
+    private fun pairClient(token: String): OkHttpClient =
+        client.newBuilder()
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("Authorization", "Bearer ${token.trim()}")
+                    .build()
+                chain.proceed(request)
+            }
+            .build()
+
+    /** Enregistre l'appairage validé : URL + jeton, les autres réglages restent. */
+    private fun savePairing(payload: PairPayload) {
+        val updated = _settings.value.withPairing(payload)
+        prefs.write(updated)
+        _settings.value = updated
+        AppNet.setApiKey(updated.apiKey)
+    }
+
+    private fun pairErrorText(result: ApiResult<*>): String = when (result) {
+        is ApiResult.Ok<*> -> ""
+        is ApiResult.HttpError ->
+            if (result.isUnauthorized) {
+                PairMessages.UNAUTHORIZED
+            } else {
+                "Serveur AI-Helper : ${result.message} (${result.code})"
+            }
+
+        is ApiResult.Failure -> "${PairMessages.UNREACHABLE} : ${result.message}"
     }
 }

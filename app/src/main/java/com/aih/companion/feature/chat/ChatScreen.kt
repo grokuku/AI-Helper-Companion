@@ -26,7 +26,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -354,7 +354,7 @@ private fun HistoryPanel(state: ChatUiState, vm: ChatViewModel, modifier: Modifi
                     Icon(Icons.Filled.Close, contentDescription = "Fermer")
                 }
             }
-            Divider()
+            HorizontalDivider()
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(12.dp),

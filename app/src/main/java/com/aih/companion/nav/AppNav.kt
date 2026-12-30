@@ -34,7 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -72,6 +72,7 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
     val nav by appVm.nav.collectAsState()
     val settings by appVm.settings.collectAsState()
     val session by appVm.session.collectAsState()
+    val pair by appVm.pair.collectAsState()
     val viewer by galleryVm.viewer.collectAsState()
 
     val context = LocalContext.current
@@ -98,6 +99,11 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
             onTest = { draft -> appVm.saveAndTest(draft) },
             onClose = { appVm.closeSettings() },
             modifier = modifier,
+            pair = pair,
+            onPairScan = { raw -> appVm.onPairScanned(raw) },
+            onPairCancelled = { appVm.onPairCancelled() },
+            onPairCameraDenied = { appVm.onPairCameraDenied() },
+            onPairScannerUnavailable = { appVm.onPairScannerUnavailable() },
         )
         return
     }
