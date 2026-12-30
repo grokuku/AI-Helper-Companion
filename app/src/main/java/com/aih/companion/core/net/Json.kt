@@ -55,6 +55,24 @@ object Json {
         }
     }
 
+    fun intOrNull(obj: JSONObject, key: String): Int? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return when (val value = obj.opt(key)) {
+            is Number -> value.toInt()
+            is String -> value.trim().toIntOrNull()
+            else -> null
+        }
+    }
+
+    fun doubleOrNull(obj: JSONObject, key: String): Double? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return when (val value = obj.opt(key)) {
+            is Number -> value.toDouble()
+            is String -> value.trim().toDoubleOrNull()
+            else -> null
+        }
+    }
+
     fun longOrNull(obj: JSONObject, key: String): Long? {
         if (!obj.has(key) || obj.isNull(key)) return null
         return when (val value = obj.opt(key)) {

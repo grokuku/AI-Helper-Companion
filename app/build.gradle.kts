@@ -60,6 +60,10 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.4.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+    // Scan du QR code de la node AIH Phone Canvas (onglet Dessin) : CaptureActivity
+    // fournie par l'AAR (thème Holo, aucune dépendance AppCompat), ScanContract
+    // au-dessus de l'API Activity Result. La WebView reste android.webkit (0 dép.).
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

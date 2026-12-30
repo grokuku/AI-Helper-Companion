@@ -21,6 +21,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,17 +33,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.aih.companion.core.AppGraph
 import com.aih.companion.core.net.AppNet
 import com.aih.companion.core.net.errorText
 import com.aih.companion.feature.chat.ChatScreen
+import com.aih.companion.feature.chat.ChatViewModel
 import com.aih.companion.feature.draw.DrawScreen
+import com.aih.companion.feature.draw.DrawViewModel
 import com.aih.companion.feature.gallery.GalleryScreen
 import com.aih.companion.feature.gallery.GalleryViewModel
 import com.aih.companion.feature.gallery.PhotoViewerScreen
 import com.aih.companion.feature.gallery.ShareHelper
 import com.aih.companion.feature.monitor.MonitorScreen
+import com.aih.companion.feature.monitor.MonitorViewModel
 import com.aih.companion.feature.settings.SettingsScreen
 import kotlinx.coroutines.launch
 
@@ -56,6 +64,9 @@ import kotlinx.coroutines.launch
 fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
     val appVm: AppViewModel = remember { AppViewModel(app.prefs, AppNet.normal) }
     val galleryVm: GalleryViewModel = remember { GalleryViewModel(app.galleryRepository()) }
+    val drawVm: DrawViewModel = remember { DrawViewModel(app.prefs) }
+    val chatVm: ChatViewModel = remember { ChatViewModel(app.chatRepository(), app.prefs) }
+    val monitorVm: MonitorViewModel = remember { MonitorViewModel(app.monitorRepository()) }
 
     val nav by appVm.nav.collectAsState()
     val settings by appVm.settings.collectAsState()
@@ -122,6 +133,13 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
     }
 
     // 4) Application : 4 onglets + engrenage Réglages.
+    // Monitoring : la boucle de sondage démarre à l'entrée dans l'application et
+    // suit la visibilité de l'onglet (2 s affiché, 10 s sinon) + le cycle de vie
+    // (arrêt complet en arrière-plan).
+    LaunchedEffect(Unit) { monitorVm.start() }
+    LaunchedEffect(nav.tab) { monitorVm.setVisible(nav.tab == AppTab.MONITOR) }
+    ForegroundEffect(monitorVm)
+
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -152,9 +170,9 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
         Box(modifier = Modifier.padding(padding)) {
             when (nav.tab) {
                 AppTab.GALLERY -> GalleryScreen(vm = galleryVm, baseUrl = settings.baseUrl)
-                AppTab.CHAT -> ChatScreen()
-                AppTab.DRAW -> DrawScreen()
-                AppTab.MONITOR -> MonitorScreen()
+                AppTab.CHAT -> ChatScreen(vm = chatVm)
+                AppTab.DRAW -> DrawScreen(vm = drawVm)
+                AppTab.MONITOR -> MonitorScreen(vm = monitorVm)
             }
         }
     }
@@ -179,4 +197,26 @@ private fun tabIcon(tab: AppTab): ImageVector = when (tab) {
     AppTab.CHAT -> Icons.Filled.Chat
     AppTab.DRAW -> Icons.Filled.Brush
     AppTab.MONITOR -> Icons.Filled.Speed
+}
+
+/**
+ * Transmet l'état « app au premier plan » au monitoring : ON_START → sondage
+ * autorisé, ON_STOP → sondage arrêté (aucune requête en arrière-plan).
+ */
+@Composable
+private fun ForegroundEffect(monitorVm: MonitorViewModel) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, monitorVm) {
+        val lifecycle = lifecycleOwner.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> monitorVm.setForeground(true)
+                Lifecycle.Event.ON_STOP -> monitorVm.setForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        monitorVm.setForeground(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 }

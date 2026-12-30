@@ -59,6 +59,27 @@ class AppPrefs(private val store: KeyValueStore) {
         store.putString(KEY_LAST_TAB, tabKey)
     }
 
+    /**
+     * Modèle de chat retenu (identifiant de `GET /api/llm-models`, qui EST le
+     * `preset_id` envoyé au flux de chat). Chaîne vide → clé retirée.
+     */
+    fun setPresetId(presetId: String) {
+        val clean = presetId.trim()
+        if (clean.isEmpty()) store.remove(KEY_PRESET_ID) else store.putString(KEY_PRESET_ID, clean)
+    }
+
+    /**
+     * Dernier lien de page de dessin (node AIH Phone Canvas) ouvert depuis
+     * l'onglet Dessin, vide si aucun. Le jeton est à usage unique et éphémère :
+     * ce lien n'est qu'un raccourci de réouverture, il peut avoir expiré.
+     */
+    fun getLastDrawUrl(): String = (store.getString(KEY_LAST_DRAW_URL) ?: "").trim()
+
+    fun setLastDrawUrl(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty()) store.remove(KEY_LAST_DRAW_URL) else store.putString(KEY_LAST_DRAW_URL, clean)
+    }
+
     fun clear() {
         store.remove(KEY_BASE_URL)
         store.remove(KEY_API_KEY)
@@ -66,6 +87,7 @@ class AppPrefs(private val store: KeyValueStore) {
         store.remove(KEY_TRANSPORT)
         store.remove(KEY_PRESET_ID)
         store.remove(KEY_LAST_TAB)
+        store.remove(KEY_LAST_DRAW_URL)
     }
 
     companion object {
@@ -77,5 +99,6 @@ class AppPrefs(private val store: KeyValueStore) {
         const val KEY_TRANSPORT = "transport_mode"
         const val KEY_PRESET_ID = "preset_id"
         const val KEY_LAST_TAB = "last_tab"
+        const val KEY_LAST_DRAW_URL = "last_draw_url"
     }
 }

@@ -5,9 +5,12 @@ Mobile companion app for **AI-Helper** (Android, Kotlin + Jetpack Compose).
 The goal is a phone client that talks to an AI-Helper backend over HTTP: chat,
 drawing / image generation, gallery browsing and resource monitoring.
 
-> **Status: P0 + P1 done.** Settings (URL + API key + transport mode), connection
-> check (`/api/health` then `/api/auth/me`) and the gallery (`/api/media`) are
-> wired. Chat, drawing and monitoring are placeholders waiting for P2–P4.
+> **Status: P0 + P1 + P2 (chat) + P3 (phone drawing) done.** Settings (URL + API key
+> + transport mode), connection check (`/api/health` then `/api/auth/me`), the
+> gallery (`/api/media`), the chat tab (streaming NDJSON on
+> `/api/keywords/llm-process/stream`, read-only browser history, Blobby memory
+> counter) and the drawing tab (AIH Phone Canvas QR → embedded WebView) are
+> wired. Monitoring is a placeholder waiting for P4.
 
 ## What the app does today
 
@@ -21,7 +24,28 @@ drawing / image generation, gallery browsing and resource monitoring.
   status actifs/corbeille) fed by `/api/media/folders|formats|tags`, sort menu,
   full-screen viewer (512 px thumbnail then `/download`, pinch-zoom + pan) with
   favourite / trash / restore / share (FileProvider) / info actions.
-- **Chat · Dessin · Monitoring** — placeholder tabs (P2, P3, P4).
+- **Dessin** — the ComfyUI node *AIH Phone Canvas* shows a QR code pointing to its
+  drawing page (`/api/comfy/draw/<token>` through AI-Helper, or `/aih/draw/<token>`
+  served by the pack). The tab scans that QR code (zxing-android-embedded, runtime
+  CAMERA permission) or accepts a pasted link, validates it (http/https + drawing
+  path + token), then opens the page in an embedded WebView (JS + DOM storage,
+  file chooser for image import): canvas, brush, eraser, colours, thickness,
+  resolution settings and the **Envoyer** button (`POST` of the PNG → the node is
+  updated). States: no link, loading, network error, expired link (`410`), back
+  (WebView history then link entry); the last link is remembered for quick reopen.
+- **Chat** — conversation with the companion, streamed NDJSON (`delta` chunks fill
+  an assistant bubble live, `keepalive` ignored, `done` replaces the accumulated text,
+  `error` becomes an error bubble). **Stop** cancels the HTTP call itself (a blocking
+  NDJSON read is not interrupted by coroutine cancellation alone). Model selector fed
+  by `GET /api/llm-models` (the model `id` is the `preset_id`, persisted in
+  `AppPrefs`), new/delete local discussion, history panel listing the **browser**
+  Blobby discussions read from `GET /api/settings → blobbyData.discussions`
+  **read-only** (copyable into a local discussion — the app never POSTs
+  `/api/settings`, which would overwrite the whole `users.settings` block), and the
+  Blobby memory counter + list (`/api/blobby/memory/list`). The companion system
+  prompt is sent as `messages[0]`; the backend default prompt is about *keywords* and
+  would otherwise be prepended.
+- **Monitoring** — placeholder tab (P4).
 
 ## Repository layout
 
@@ -34,13 +58,16 @@ drawing / image generation, gallery browsing and resource monitoring.
 │       ├── main/java/com/aih/companion/
 │       │   ├── MainActivity.kt           # theme + AppNav
 │       │   ├── core/prefs/               # KeyValueStore, AppPrefs (SharedPreferences « aih_prefs »)
-│       │   ├── core/net/                 # Http (URL), Json (org.json), ApiResult/ApiRunner, AppNet (OkHttp)
+│       │   ├── core/net/                 # Http (URL), Json (org.json), Ndjson, ApiResult/ApiRunner, AppNet (OkHttp)
 │       │   ├── core/auth/                # AuthApi (/api/health, /api/auth/me) + DTO
 │       │   ├── core/AppGraph.kt          # assemblage des dépendances
 │       │   ├── data/gallery/             # GalleryApi/GalleryRepository, DTO, filtres, URLs
+│       │   ├── data/chat/                # ChatApi/ChatRepository, DTO, CompanionPrompt, BlobbyHistory
 │       │   ├── feature/settings/         # écran Réglages
 │       │   ├── feature/gallery/          # grille, visionneuse, filtres, pull-to-refresh, partage
-│       │   ├── feature/chat|draw|monitor/ # onglets à venir
+│       │   ├── feature/chat/             # ChatState (reduce pur), ChatViewModel, ChatScreen
+│       │   ├── feature/monitor/          # onglet à venir (P4)
+│       │   ├── feature/draw/             # DrawLink (validation), DrawState (reduce), DrawViewModel, DrawScreen (scan + WebView)
 │       │   ├── nav/                      # NavState (reduce pur), AppViewModel, AppNav
 │       │   └── ui/                       # thème Solarized, ImageLoader Coil, AuthAsyncImage
 │       ├── main/res/                     # thème, couleurs, réseau (cleartext), file_paths (partage)
@@ -121,6 +148,9 @@ Download the artifact from the Actions run page to install the test build
   public release.
 - The legacy test app lives at `/projects/AI-Helper/android` (`com.aih.preview`);
   it is **not** removed yet. This repository is its migration target.
-- Still to come: chat (P2), drawing (P3), monitoring (P4), Blobby/MCP tools (P5),
+- Still to come: monitoring (P4), Blobby/MCP tools (P5),
   Direct/Auto transport (P6), album creation from a selection (P1b — the API call
   `POST /api/albums` exists in `GalleryApi`, no UI yet).
+- Chat limitations: local discussions live in memory (no Room / no persistence across
+  process death), no `tools`/tool-calling relay, memories are listed but not injected
+  into the prompt.

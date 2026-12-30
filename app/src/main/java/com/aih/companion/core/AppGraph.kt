@@ -5,8 +5,12 @@ import com.aih.companion.core.auth.AuthApi
 import com.aih.companion.core.net.AppNet
 import com.aih.companion.core.prefs.AppPrefs
 import com.aih.companion.core.prefs.SharedPrefsStore
+import com.aih.companion.data.chat.ChatApi
+import com.aih.companion.data.chat.ChatRepository
 import com.aih.companion.data.gallery.GalleryApi
 import com.aih.companion.data.gallery.GalleryRepository
+import com.aih.companion.data.monitor.MonitorApi
+import com.aih.companion.data.monitor.MonitorRepository
 
 /**
  * Assemblage des dépendances (service locator minimal, sans DI framework).
@@ -26,4 +30,19 @@ class AppGraph(context: Context) {
     fun authApi(): AuthApi = AuthApi(AppNet.normal) { prefs.read().baseUrl }
 
     fun galleryRepository(): GalleryRepository = GalleryApi(AppNet.normal) { prefs.read().baseUrl }
+
+    /**
+     * Dépôt du chat : appels courts sur le client « normal », streaming NDJSON
+     * sur le client « stream » (readTimeout 0 : un tour peut durer des minutes).
+     */
+    fun chatRepository(): ChatRepository =
+        ChatApi(AppNet.normal, { prefs.read().baseUrl }, AppNet.stream)
+
+    /**
+     * Dépôt du monitoring (P4) : instantané JSON et trame de prévisualisation en
+     * octets, tous deux sur le client partagé (Bearer de l'app, aucun cache
+     * client : la trame est `no-store`).
+     */
+    fun monitorRepository(): MonitorRepository =
+        MonitorApi(AppNet.normal) { prefs.read().baseUrl }
 }
