@@ -73,8 +73,10 @@ object MonitorMetrics {
     fun bytesText(value: Long?): String {
         if (value == null || value < 0L) return NOT_AVAILABLE
         if (value < KIB) return "$value o"
+        // `index` désigne l'unité d'APRÈS la division : -1 avant la première
+        // (les octets sont traités ci-dessus), 0 = « Ko », etc.
         var scaled = value.toDouble()
-        var index = 0
+        var index = -1
         while (scaled >= KIB && index < UNITS.lastIndex) {
             scaled /= KIB.toDouble()
             index++
@@ -110,6 +112,7 @@ object MonitorMetrics {
     fun runStatusText(status: String, completed: Boolean): String = when {
         status.equals("success", ignoreCase = true) -> "réussi"
         status.equals("error", ignoreCase = true) -> "échec"
+        status.equals("interrupted", ignoreCase = true) -> "interrompu"
         status.equals("unknown", ignoreCase = true) && completed -> "terminé"
         status.isBlank() -> if (completed) "terminé" else "statut inconnu"
         else -> status

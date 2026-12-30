@@ -205,7 +205,7 @@ class MonitorStateTest {
 
     @Test
     fun vram_utilisee_prefere_la_sonde_gpu() {
-        assertEquals(6_000L, MonitorMetrics.vramTotal(full))
+        assertEquals("le total vient de l'instantané système", 10_000L, MonitorMetrics.vramTotal(full))
         assertEquals("gpu.vram_used prioritaire", 6_000L, MonitorMetrics.vramUsed(full))
         assertEquals(60, MonitorMetrics.vramPercent(full))
 
@@ -251,7 +251,8 @@ class MonitorStateTest {
         assertEquals("512 o", MonitorMetrics.bytesText(512L))
         assertEquals("1,0 Ko", MonitorMetrics.bytesText(1024L))
         assertEquals("6,0 Go", MonitorMetrics.bytesText(6L * 1024 * 1024 * 1024))
-        assertEquals("11,8 Go", MonitorMetrics.bytesText(12_884_901_888L))
+        assertEquals("12,0 Go", MonitorMetrics.bytesText(12_884_901_888L))
+        assertEquals("6,2 Go", MonitorMetrics.bytesText(6_700_000_000L))
         assertEquals("1,0 To", MonitorMetrics.bytesText(1024L * 1024 * 1024 * 1024))
     }
 

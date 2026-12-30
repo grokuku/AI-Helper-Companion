@@ -1,5 +1,6 @@
 package com.aih.companion.feature.monitor
 
+import androidx.lifecycle.viewModelScope
 import com.aih.companion.core.net.ApiResult
 import com.aih.companion.data.monitor.GpuStats
 import com.aih.companion.data.monitor.MonitorRepository
@@ -9,8 +10,10 @@ import com.aih.companion.data.monitor.QueueStats
 import com.aih.companion.data.monitor.SystemStats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -35,6 +38,9 @@ class MonitorViewModelTest {
     private val scheduler = TestCoroutineScheduler()
     private val mainDispatcher = StandardTestDispatcher(scheduler)
 
+    /** ViewModels créés par le test courant (leur boucle doit être arrêtée). */
+    private val createdViewModels = mutableListOf<MonitorViewModel>()
+
     @Before
     fun setUp() {
         Dispatchers.setMain(mainDispatcher)
@@ -48,7 +54,7 @@ class MonitorViewModelTest {
     // ── sondage ────────────────────────────────────────────────────────────
 
     @Test
-    fun sonde_toutes_les_2_s_quand_l_onglet_est_visible() = runTest(mainDispatcher) {
+    fun sonde_toutes_les_2_s_quand_l_onglet_est_visible() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
         vm.setVisible(true)
@@ -75,7 +81,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun ralentit_a_10_s_quand_l_onglet_n_est_pas_affiche() = runTest(mainDispatcher) {
+    fun ralentit_a_10_s_quand_l_onglet_n_est_pas_affiche() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
         vm.setForeground(true)
@@ -95,7 +101,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun le_sondage_s_arrete_en_arriere_plan_et_repart_au_retour() = runTest(mainDispatcher) {
+    fun le_sondage_s_arrete_en_arriere_plan_et_repart_au_retour() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
         vm.setVisible(true)
@@ -121,7 +127,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun start_est_idempotent() = runTest(mainDispatcher) {
+    fun start_est_idempotent() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
         vm.setVisible(true)
@@ -137,7 +143,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun refresh_sonde_immediatement_sans_attendre_la_cadence() = runTest(mainDispatcher) {
+    fun refresh_sonde_immediatement_sans_attendre_la_cadence() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
         vm.setVisible(false)
@@ -157,7 +163,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun refresh_avant_start_demarre_le_sondage() = runTest(mainDispatcher) {
+    fun refresh_avant_start_demarre_le_sondage() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
 
@@ -171,7 +177,7 @@ class MonitorViewModelTest {
     // ── états ──────────────────────────────────────────────────────────────
 
     @Test
-    fun erreur_reseau_transitoire_n_efface_pas_les_dernieres_donnees() = runTest(mainDispatcher) {
+    fun erreur_reseau_transitoire_n_efface_pas_les_dernieres_donnees() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
         vm.setVisible(true)
@@ -203,7 +209,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun relais_non_configure_503_donne_l_etat_dedie() = runTest(mainDispatcher) {
+    fun relais_non_configure_503_donne_l_etat_dedie() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.HttpError(503, "Le relais de monitoring n'est pas configuré sur ce serveur.")
         val vm = viewModel(repo)
@@ -221,7 +227,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun cle_refusee_401_remonte_le_message_de_l_api() = runTest(mainDispatcher) {
+    fun cle_refusee_401_remonte_le_message_de_l_api() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.HttpError(401, "Non connecté")
         val vm = viewModel(repo)
@@ -238,7 +244,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun dismiss_error_efface_le_bandeau_sans_toucher_aux_donnees() = runTest(mainDispatcher) {
+    fun dismiss_error_efface_le_bandeau_sans_toucher_aux_donnees() = pollTest {
         val repo = FakeRepo()
         val vm = viewModel(repo)
         vm.setVisible(true)
@@ -259,7 +265,7 @@ class MonitorViewModelTest {
     // ── prévisualisation ───────────────────────────────────────────────────
 
     @Test
-    fun la_trame_n_est_retelechargee_que_si_sa_cle_change() = runTest(mainDispatcher) {
+    fun la_trame_n_est_retelechargee_que_si_sa_cle_change() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.Ok(snapshot(ts = 100.0))
         val vm = viewModel(repo)
@@ -283,7 +289,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun preview_null_dans_l_instantane_vide_la_trame() = runTest(mainDispatcher) {
+    fun preview_null_dans_l_instantane_vide_la_trame() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.Ok(snapshot(ts = 100.0))
         val vm = viewModel(repo)
@@ -301,7 +307,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun preview_absente_404_ne_met_pas_l_ecran_en_erreur() = runTest(mainDispatcher) {
+    fun preview_absente_404_ne_met_pas_l_ecran_en_erreur() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.Ok(snapshot(ts = 100.0))
         repo.previewResult = ApiResult.HttpError(404, "Aucune image de prévisualisation disponible.")
@@ -318,7 +324,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun echec_transitoire_de_la_trame_conserve_la_precedente() = runTest(mainDispatcher) {
+    fun echec_transitoire_de_la_trame_conserve_la_precedente() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.Ok(snapshot(ts = 100.0))
         val vm = viewModel(repo)
@@ -340,7 +346,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun un_503_oublie_la_trame_et_ne_sonde_plus_l_apercu() = runTest(mainDispatcher) {
+    fun un_503_oublie_la_trame_et_ne_sonde_plus_l_apercu() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.Ok(snapshot(ts = 100.0))
         val vm = viewModel(repo)
@@ -361,7 +367,7 @@ class MonitorViewModelTest {
     }
 
     @Test
-    fun refresh_manuel_force_le_retelechargement_de_la_trame() = runTest(mainDispatcher) {
+    fun refresh_manuel_force_le_retelechargement_de_la_trame() = pollTest {
         val repo = FakeRepo()
         repo.result = ApiResult.Ok(snapshot(ts = 100.0))
         val vm = viewModel(repo)
@@ -379,8 +385,26 @@ class MonitorViewModelTest {
 
     // ── outillage ──────────────────────────────────────────────────────────
 
+    /**
+     * Test sous temps virtuel, borné : la boucle de sondage vit dans
+     * `viewModelScope` (hors du scope du test) ; sans annulation explicite,
+     * `runTest` drainerait le temps virtuel à l'infini (delay(2 s) sans fin).
+     * On coupe donc les ViewModels créés dans un `finally`, avant le ménage
+     * de `runTest`.
+     */
+    private fun pollTest(block: suspend TestScope.() -> Unit) = runTest(mainDispatcher) {
+        try {
+            block()
+        } finally {
+            createdViewModels.forEach { it.viewModelScope.cancel() }
+            createdViewModels.clear()
+            runCurrent()
+        }
+    }
+
     private fun viewModel(repo: MonitorRepository, now: () -> Long = { 1_000L }) =
         MonitorViewModel(repo = repo, io = StandardTestDispatcher(scheduler), now = now)
+            .also { createdViewModels += it }
 
     private fun snapshot(ts: Double? = null, running: Int = 1) = MonitorSnapshot(
         queue = QueueStats(runningCount = running, pendingCount = 0),
