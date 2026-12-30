@@ -136,6 +136,10 @@ class AppViewModel(
         val clean = raw.trim()
         if (prefs.getDrawDirectUrl() == clean) return
         prefs.setDrawDirectUrl(clean)
+        // Nouvelle adresse = nouvelle chance : le « direct KO sur ce réseau »
+        // mémorisé (5 min) avait été posé pour l'ANCIENNE adresse (faute de
+        // frappe, mauvais port…) — le garder court-circuiterait la sonde.
+        if (prefs.getDirectKoUntil() > 0L) prefs.setDirectKoUntil(0L)
         _settings.update { it.copy(drawDirectUrl = clean) }
     }
 

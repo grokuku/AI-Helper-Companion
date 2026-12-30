@@ -119,7 +119,7 @@ class DrawResolveFlowTest {
     fun un_echec_du_direct_recharge_le_relais_une_seule_fois() {
         val loading = directLoading()
 
-        val switched = reduceDraw(loading, DrawEvent.PageNetworkError)
+        val switched = reduceDraw(loading, DrawEvent.PageNetworkError())
         assertEquals(DrawStatus.LOADING, switched.status)
         assertEquals(DrawMode.RELAY, switched.mode)
         assertEquals(relayLink, switched.url)
@@ -128,7 +128,7 @@ class DrawResolveFlowTest {
         assertNull("pas d'écran d'erreur : on retente sur le relais", switched.message)
 
         // Deuxième échec (cette fois sur le relais) : plus de bascule possible.
-        val failed = reduceDraw(switched, DrawEvent.PageNetworkError)
+        val failed = reduceDraw(switched, DrawEvent.PageNetworkError())
         assertEquals(DrawStatus.ERROR, failed.status)
         assertTrue(failed.message!!.contains("injoignable"))
         assertFalse(failed.webVisible)
@@ -151,7 +151,7 @@ class DrawResolveFlowTest {
     fun un_qr_direct_sans_relais_ne_bascule_pas() {
         val direct = "http://192.168.1.20:8188/aih/draw/tok123?l=fr"
         val loading = reduceDraw(DrawState(), DrawEvent.Open(direct, resolve = true))
-        val failed = reduceDraw(loading, DrawEvent.PageNetworkError)
+        val failed = reduceDraw(loading, DrawEvent.PageNetworkError())
         assertEquals(DrawStatus.ERROR, failed.status)
         assertFalse(failed.switched)
         assertTrue(failed.message!!.contains("injoignable"))
@@ -159,7 +159,7 @@ class DrawResolveFlowTest {
 
     @Test
     fun un_echec_apres_bascule_ne_repasse_pas_en_chargement() {
-        val switched = reduceDraw(directLoading(), DrawEvent.PageNetworkError)
+        val switched = reduceDraw(directLoading(), DrawEvent.PageNetworkError())
         val ready = reduceDraw(switched, DrawEvent.PageLoaded)
         assertEquals(DrawStatus.READY, ready.status)
         assertEquals(DrawMode.RELAY, ready.mode)
@@ -188,7 +188,7 @@ class DrawResolveFlowTest {
             assertNull("code $code", switched.message)
 
             // Le direct échoue à son tour : plus de bascule, message d'erreur.
-            val failed = reduceDraw(switched, DrawEvent.PageNetworkError)
+            val failed = reduceDraw(switched, DrawEvent.PageNetworkError())
             assertEquals("code $code", DrawStatus.ERROR, failed.status)
             assertTrue("code $code", failed.message!!.contains("injoignable"))
         }
@@ -222,8 +222,8 @@ class DrawResolveFlowTest {
 
     @Test
     fun reessayer_garde_le_mode_courant_et_ne_rearme_pas_la_bascule() {
-        val switched = reduceDraw(directLoading(), DrawEvent.PageNetworkError)
-        val failed = reduceDraw(switched, DrawEvent.PageNetworkError)
+        val switched = reduceDraw(directLoading(), DrawEvent.PageNetworkError())
+        val failed = reduceDraw(switched, DrawEvent.PageNetworkError())
         val retried = reduceDraw(failed, DrawEvent.Retry)
         assertEquals(DrawStatus.LOADING, retried.status)
         assertEquals("on réessaie le relais, pas le direct", relayLink, retried.url)

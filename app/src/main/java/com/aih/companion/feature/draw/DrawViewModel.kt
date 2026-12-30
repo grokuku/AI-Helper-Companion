@@ -59,20 +59,31 @@ class DrawViewModel(
         if (_state.value.resolving) startResolution()
     }
 
-    fun pageLoaded() = dispatch(DrawEvent.PageLoaded)
+    fun pageLoaded() {
+        // Une session DIRECT a abouti : le « direct KO sur ce réseau » mémorisé
+        // par un échec antérieur n'a plus lieu d'être (sinon la sonde resterait
+        // court-circuitée cinq minutes alors que le pack répond).
+        if (_state.value.mode == DrawMode.DIRECT && prefs.getDirectKoUntil() > 0L) {
+            prefs.setDirectKoUntil(0L)
+        }
+        dispatch(DrawEvent.PageLoaded)
+    }
 
     /**
-     * Erreur HTTP de la page principale.
+     * Erreur HTTP de l'ouverture de la session.
      *
-     * @param code statut HTTP reçu par la WebView.
+     * @param code statut HTTP reçu.
      * @param reason motif machine de l'en-tête ``X-AIH-Reason`` (relais
      *   AI-Helper), ``null`` si absent (portail, proxy, pack…).
+     * @param detail message du serveur (``{"error": "…"}``), affiché pour le
+     *   diagnostic.
      */
-    fun pageHttpError(code: Int, reason: String? = null) =
-        dispatch(DrawEvent.PageHttpError(code, reason))
+    fun pageHttpError(code: Int, reason: String? = null, detail: String? = null) =
+        dispatch(DrawEvent.PageHttpError(code, reason, detail))
 
-    /** La WebView n'a pas pu joindre le serveur / charger la page. */
-    fun pageNetworkError() = dispatchWithFallback(DrawEvent.PageNetworkError)
+    /** Le serveur n'a pas pu être joint : [detail] dit pourquoi (réseau, TLS, timeout). */
+    fun pageNetworkError(detail: String? = null) =
+        dispatchWithFallback(DrawEvent.PageNetworkError(detail))
 
     /**
      * Le certificat TLS du serveur a été refusé par la WebView (échec
@@ -86,7 +97,6 @@ class DrawViewModel(
 
     /** La page n'a pas fini de charger dans le délai imparti (WebView muette). */
     fun pageTimeout() = dispatchWithFallback(DrawEvent.PageTimeout)
-
     fun pageExpired() = dispatch(DrawEvent.PageExpired)
 
     fun closePage() {
@@ -95,7 +105,29 @@ class DrawViewModel(
         dispatch(DrawEvent.Close)
     }
 
-    fun retry() = dispatch(DrawEvent.Retry)
+    /**
+     * Réessayer.
+     *
+     * En mode RELAIS avec une adresse de pack configurée, on RE-SONDE le direct
+     * au lieu de rejouer le lien du relais : l'adresse du pack a très bien pu
+     * être corrigée dans les Réglages pendant que l'erreur était affichée, et
+     * rejouer le relais en boucle laisserait l'utilisateur sans direct.
+     */
+    fun retry() {
+        val state = _state.value
+        val relayUrl = state.relayUrl
+        if (state.mode == DrawMode.RELAY && relayUrl != null &&
+            prefs.getPreferDirect() && prefs.getDrawDirectUrl().isNotBlank()
+        ) {
+            resolveJob?.cancel()
+            resolveJob = null
+            dispatch(DrawEvent.Open(relayUrl, resolve = true))
+            persistLastUrl()
+            if (_state.value.resolving) startResolution()
+            return
+        }
+        dispatch(DrawEvent.Retry)
+    }
 
     fun scanUnavailable() = dispatch(DrawEvent.ScanUnavailable)
 

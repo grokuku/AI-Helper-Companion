@@ -102,6 +102,17 @@ enum class DrawFailure(val message: String) {
     /** Réponse HTTP en erreur autre que 410 (404, 5xx…). */
     HTTP("Le serveur a refusé la session de dessin."),
 
+    /**
+     * 404 sur le PACK joints en DIRECT : le jeton n'existe plus dans le pack
+     * (node relancée, QR périmé) ou l'adresse des Réglages ne désigne pas le
+     * bon ComfyUI (port, machine, chemin).
+     */
+    NOT_FOUND_DIRECT(
+        "Le pack ComfyUI n'a pas trouvé cette session (404) : le QR code a " +
+            "expiré (node relancée ?) ou l'adresse du pack saisie dans les " +
+            "Réglages ne désigne pas ce ComfyUI."
+    ),
+
     /** Serveur injoignable (réseau coupé, Wi-Fi différent, serveur arrêté). */
     NETWORK("Serveur de dessin injoignable : vérifie que le téléphone est sur le même réseau que le serveur."),
 
@@ -156,10 +167,16 @@ object DrawReason {
  * Le MOTIF vient d'abord de [reason] (en-tête ``X-AIH-Reason`` du relais,
  * l'information la plus sûre) ; à défaut, du code seul et de [relayed] (un
  * 503 sur le relais = « pas d'URL de pack configurée », un 503 en direct =
- * proxy/portail devant le pack). Le code reste en fin de message pour le
- * diagnostic.
+ * proxy/portail devant le pack ; un 404 en direct = jeton inconnu du pack).
+ * Le code reste en fin de message pour le diagnostic, suivi du message du
+ * serveur ([detail]) quand il y en a un.
  */
-fun drawHttpErrorMessage(code: Int, relayed: Boolean, reason: String?): String {
+fun drawHttpErrorMessage(
+    code: Int,
+    relayed: Boolean,
+    reason: String?,
+    detail: String? = null,
+): String {
     if (code == 410) return DrawFailure.EXPIRED.message
     val failure = when (reason?.trim()?.lowercase()) {
         DrawReason.RELAY_NOT_CONFIGURED -> DrawFailure.RELAY_NOT_CONFIGURED
@@ -169,6 +186,7 @@ fun drawHttpErrorMessage(code: Int, relayed: Boolean, reason: String?): String {
         DrawReason.TOKEN_INVALID -> DrawFailure.HTTP
         else -> when (code) {
             401, 403 -> DrawFailure.ACCESS_DENIED
+            404 -> if (relayed) DrawFailure.HTTP else DrawFailure.NOT_FOUND_DIRECT
             502, 503 -> if (relayed) {
                 if (code == 503) DrawFailure.RELAY_NOT_CONFIGURED else DrawFailure.PACK_UNREACHABLE
             } else {
@@ -178,7 +196,32 @@ fun drawHttpErrorMessage(code: Int, relayed: Boolean, reason: String?): String {
             else -> DrawFailure.HTTP
         }
     }
-    return "${failure.message} (HTTP $code)"
+    val cause = detail?.trim().orEmpty()
+    val suffix = when {
+        cause.isEmpty() -> ""
+        failure.message.contains(cause, ignoreCase = true) -> ""
+        else -> " Détail : $cause"
+    }
+    return "${failure.message} (HTTP $code)$suffix"
+}
+
+/**
+ * Message d'un échec RÉSEAU (aucune réponse) : dit OÙ (relais AI-Helper ou pack
+ * en direct, avec l'adresse visée) ET POURQUOI ([detail] : hôte/port refusé,
+ * timeout, TLS…). Sans le détail, un refus de connexion et un délai dépassé
+ * sont indiscernables à l'écran.
+ */
+fun drawNetworkErrorMessage(url: String?, detail: String? = null, relayed: Boolean = DrawLink.isRelayed(url)): String {
+    val base = DrawLink.baseOf(url)
+    val where = if (relayed) "relais AI-Helper" else "pack ComfyUI"
+    val head = if (base != null) {
+        "Serveur de dessin injoignable ($where $base) : vérifie que le téléphone est " +
+            "sur le même réseau que le serveur et que son adresse dans les Réglages est la bonne."
+    } else {
+        DrawFailure.NETWORK.message
+    }
+    val cause = detail?.trim().orEmpty()
+    return if (cause.isEmpty()) head else "$head Cause : $cause"
 }
 
 /**
@@ -254,10 +297,18 @@ sealed class DrawEvent {
     object PageLoaded : DrawEvent()
 
     /** Le serveur a répondu en erreur pour l'ouverture de la session. */
-    data class PageHttpError(val code: Int, val reason: String? = null) : DrawEvent()
+    data class PageHttpError(
+        val code: Int,
+        val reason: String? = null,
+        /** Message du serveur (`{"error": "…"}`), affiché pour le diagnostic. */
+        val detail: String? = null,
+    ) : DrawEvent()
 
-    /** La WebView n'a pas pu joindre le serveur / charger la page. */
-    object PageNetworkError : DrawEvent()
+    /**
+     * Le serveur n'a pas pu être joint (réseau coupé, port fermé, timeout,
+     * TLS refusé…) : [detail] porte la cause technique.
+     */
+    data class PageNetworkError(val detail: String? = null) : DrawEvent()
 
     /** Certificat TLS refusé par la WebView (échec silencieux par défaut). */
     object PageSslError : DrawEvent()
@@ -385,6 +436,7 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
                 code = event.code,
                 relayed = DrawLink.isRelayed(state.url),
                 reason = event.reason,
+                detail = event.detail,
             ),
         )
     }
@@ -393,7 +445,10 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
         state
     } else {
         fallbackToRelay(state)
-            ?: state.copy(status = DrawStatus.ERROR, message = DrawFailure.NETWORK.message)
+            ?: state.copy(
+                status = DrawStatus.ERROR,
+                message = drawNetworkErrorMessage(state.url, event.detail),
+            )
     }
 
     is DrawEvent.PageSslError -> if (state.url == null) {

@@ -133,11 +133,33 @@ fun DrawScreen(
                     url = url,
                     vm = canvasVm,
                     onSessionReady = { vm.pageLoaded() },
-                    onHttpError = { code, reason ->
-                        if (code == 410) vm.pageExpired() else vm.pageHttpError(code, reason)
+                    onHttpError = { code, reason, detail ->
+                        if (code == 410) vm.pageExpired() else vm.pageHttpError(code, reason, detail)
                     },
-                    onNetworkError = { vm.pageNetworkError() },
+                    onNetworkError = { detail -> vm.pageNetworkError(detail) },
                 )
+            }
+            // Message discret de RÉSOLUTION (bascule direct ↔ relais, adresse
+            // du pack invalide) : il doit rester visible sous le canvas, sinon
+            // l'utilisateur ne sait ni que le direct a échoué ni pourquoi.
+            val notice = state.notice
+            if (notice != null) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 3.dp,
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
         } else if (state.resolving) {
             // Résolution en cours (sonde du pack local, ≤ ~2,5 s).
@@ -214,6 +236,20 @@ private fun DrawLinkEntry(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // Contexte de la résolution (bascule direct → relais, adresse du pack
+        // refusée) : sans lui, un échec du relais cache que le DIRECT a échoué
+        // avant.
+        val notice = state.notice
+        if (notice != null && message != null) {
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )

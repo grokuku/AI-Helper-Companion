@@ -83,16 +83,18 @@ import java.util.Locale
  *
  * @param onSessionReady session chargée (cible + image de départ) → l'onglet
  *   Dessin passe en « prêt ».
- * @param onHttpError échec HTTP du chargement (410 = session expirée…).
- * @param onNetworkError serveur injoignable (repli direct ↔ relais).
+ * @param onHttpError échec HTTP du chargement : code, motif `X-AIH-Reason` du
+ *   relais (sinon `null`) et message du serveur (410 = session expirée…).
+ * @param onNetworkError serveur injoignable : détail technique de l'échec
+ *   (hôte/port refusé, timeout, TLS…), sinon `null`.
  */
 @Composable
 fun DrawCanvasScreen(
     url: String,
     vm: DrawCanvasViewModel,
     onSessionReady: () -> Unit,
-    onHttpError: (Int, String?) -> Unit,
-    onNetworkError: () -> Unit,
+    onHttpError: (Int, String?, String?) -> Unit,
+    onNetworkError: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by vm.state.collectAsState()
@@ -107,8 +109,8 @@ fun DrawCanvasScreen(
     LaunchedEffect(state.outcome) {
         when (val outcome = state.outcome) {
             is DrawSessionOutcome.Ready -> onSessionReady()
-            is DrawSessionOutcome.HttpError -> onHttpError(outcome.code, outcome.reason)
-            is DrawSessionOutcome.NetworkError -> onNetworkError()
+            is DrawSessionOutcome.HttpError -> onHttpError(outcome.code, outcome.reason, outcome.detail)
+            is DrawSessionOutcome.NetworkError -> onNetworkError(outcome.detail)
             null -> Unit
         }
     }

@@ -62,6 +62,32 @@ class DrawTransportTest {
     }
 
     @Test
+    fun un_lien_direct_avec_chemin_de_base_garde_le_prefixe_sur_toutes_les_routes() {
+        // Adresse des Réglages : http://192.168.1.20:8188/comfy (pack derrière un
+        // sous-chemin). La sonde a vu le pack à cette adresse : l'ouverture, la
+        // session et l'envoi doivent viser le MÊME préfixe (sinon 404 et zéro
+        // requête, alors que le direct était censé marcher).
+        val targets = DrawTransport.targets("http://192.168.1.20:8188/comfy/aih/draw/tok123?l=fr")!!
+        assertEquals(false, targets.relayed)
+        assertEquals("http://192.168.1.20:8188/comfy/aih/draw/tok123", targets.uploadUrl)
+        assertEquals("http://192.168.1.20:8188/comfy/aih/draw/tok123/image", targets.imageUrl)
+        assertEquals("http://192.168.1.20:8188/comfy/aih/draw-session/tok123", targets.sessionUrl)
+        assertEquals("http://192.168.1.20:8188/comfy/aih/node-image/size", targets.sizeUrl)
+    }
+
+    @Test
+    fun un_lien_du_relais_avec_chemin_de_base_garde_aussi_le_prefixe() {
+        val targets = DrawTransport.targets("https://hote.tld/aih-relay/api/comfy/draw/tok123?l=fr")!!
+        assertTrue(targets.relayed)
+        assertEquals("https://hote.tld/aih-relay/api/comfy/draw/tok123", targets.uploadUrl)
+        assertEquals("https://hote.tld/aih-relay/api/comfy/draw/tok123/image", targets.imageUrl)
+        assertEquals(
+            "https://hote.tld/aih-relay/api/comfy/draw/tok123/node-image/size",
+            targets.sizeUrl,
+        )
+    }
+
+    @Test
     fun un_lien_etranger_au_dessin_ne_donne_aucune_cible() {
         assertNull(DrawTransport.targets(null))
         assertNull(DrawTransport.targets(""))

@@ -86,6 +86,31 @@ class DrawCanvasApiTest {
         assertEquals("pack_unreachable", (relayed as ApiResult.HttpError).reason)
     }
 
+    @Test
+    fun un_404_du_pack_en_direct_garde_le_message_du_pack() {
+        // Jeton inconnu du pack (node relancée) : le corps JSON explique, et
+        // l'écran doit pouvoir le montrer (sinon 404 du pack et 404 d'un portail
+        // se ressemblent).
+        server.enqueue(
+            MockResponse().setResponseCode(404)
+                .setBody("""{"error":"session de dessin introuvable","state":"missing"}""")
+        )
+        val result = api.fetchImage(url("/aih/draw/tok123/image"))
+        assertTrue(result is ApiResult.HttpError)
+        val error = result as ApiResult.HttpError
+        assertEquals(404, error.code)
+        assertTrue("le corps du pack est conservé", error.message.contains("introuvable"))
+        assertNull("aucun motif relais sur une réponse du pack", error.reason)
+    }
+
+    @Test
+    fun l_image_directe_sous_un_chemin_de_base_suit_le_prefixe() {
+        server.enqueue(MockResponse().setResponseCode(204))
+        val targets = DrawTransport.targets(url("/comfy/aih/draw/tok123?l=fr"))!!
+        assertTrue(api.fetchImage(targets.imageUrl) is ApiResult.Ok<*>)
+        assertEquals("/comfy/aih/draw/tok123/image", server.takeRequest().path)
+    }
+
     // ── session ────────────────────────────────────────────────────────────
 
     @Test

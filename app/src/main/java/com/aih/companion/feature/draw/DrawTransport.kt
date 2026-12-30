@@ -12,16 +12,22 @@ import java.net.URISyntaxException
  * Deux formes, symétriques (aucune n'est privilégiée par l'écran) :
  *
  *  - DIRECT (le pack ComfyUI sur le réseau local) :
- *      GET  {origine}/aih/draw/<jeton>/image      → CONNECTE la session (QR masqué)
+ *      GET  {base}/aih/draw/<jeton>/image      → CONNECTE la session (QR masqué)
  *                                                   et rend l'image à retoucher
  *                                                   (204 = aucune image, 404/410 = morte)
- *      GET  {origine}/aih/draw-session/<jeton>    → état (cible + réglages de la node)
- *      GET  {origine}/aih/node-image/size?...     → taille cible
- *      POST {origine}/aih/draw/<jeton>            → envoi du PNG (multipart, MULTI-ENVOI)
+ *      GET  {base}/aih/draw-session/<jeton>    → état (cible + réglages de la node)
+ *      GET  {base}/aih/node-image/size?...     → taille cible
+ *      POST {base}/aih/draw/<jeton>            → envoi du PNG (multipart, MULTI-ENVOI)
  *  - RELAIS AI-Helper (public par jeton, aucun Bearer) :
- *      GET  {origine}/api/comfy/draw/<jeton>/image            → image (et connexion)
- *      GET  {origine}/api/comfy/draw/<jeton>/node-image/size  → taille cible
- *      POST {origine}/api/comfy/draw/<jeton>                  → envoi du PNG
+ *      GET  {base}/api/comfy/draw/<jeton>/image            → image (et connexion)
+ *      GET  {base}/api/comfy/draw/<jeton>/node-image/size  → taille cible
+ *      POST {base}/api/comfy/draw/<jeton>                  → envoi du PNG
+ *
+ * `{base}` = `{origine}{préfixe}` : le préfixe est le CHEMIN saisi dans les
+ * Réglages quand le pack (ou le relais) est servi sous un sous-chemin de
+ * reverse proxy (ex. `http://192.168.1.20:8188/comfy`). Il est CONSERVÉ sur
+ * toutes les routes : le perdre ferait répondre 404 à l'ouverture alors que
+ * la sonde, elle, a bien vu le pack.
  *
  * Le jeton reste TOUJOURS dans le chemin : jamais de jeton en paramètre (il ne
  * doit pas se retrouver dans un journal d'accès de proxy).
@@ -87,10 +93,12 @@ object DrawTransport {
         val scheme = uri.scheme?.lowercase().orEmpty()
         val authority = uri.rawAuthority.orEmpty()
         if (scheme.isEmpty() || authority.isEmpty()) return null
-        val origin = "$scheme://$authority"
+        // `{origine}{préfixe}` : la base saisie dans les Réglages peut porter un
+        // CHEMIN (`http://hote:8188/comfy`) — il fait partie de toutes les routes.
+        val baseUrl = "$scheme://$authority${valid.prefix}"
         val token = valid.token
         return if (valid.relayed) {
-            val base = "$origin$RELAY_PREFIX$token"
+            val base = "$baseUrl$RELAY_PREFIX$token"
             DrawTargets(
                 token = token,
                 relayed = true,
@@ -100,14 +108,14 @@ object DrawTransport {
                 sessionUrl = null,
             )
         } else {
-            val base = "$origin$DIRECT_PREFIX$token"
+            val base = "$baseUrl$DIRECT_PREFIX$token"
             DrawTargets(
                 token = token,
                 relayed = false,
                 uploadUrl = base,
-                sizeUrl = "$origin$SIZE_PATH",
+                sizeUrl = "$baseUrl$SIZE_PATH",
                 imageUrl = "$base$IMAGE_SUFFIX",
-                sessionUrl = "$origin$SESSION_PREFIX$token",
+                sessionUrl = "$baseUrl$SESSION_PREFIX$token",
             )
         }
     }

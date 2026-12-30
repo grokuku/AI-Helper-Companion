@@ -217,7 +217,14 @@ class DrawCanvasFlowTest {
         scheduler.advanceUntilIdle()
 
         val state = vm.state.value
-        assertEquals(DrawSessionOutcome.NetworkError, state.outcome)
+        assertTrue(
+            "serveur injoignable ⇒ échec réseau avec sa cause",
+            state.outcome is DrawSessionOutcome.NetworkError,
+        )
+        assertTrue(
+            "le détail de l'échec n'est pas perdu (l'écran doit pouvoir le dire)",
+            (state.outcome as DrawSessionOutcome.NetworkError).detail.orEmpty().isNotBlank(),
+        )
         assertFalse("plus rien à charger : le voile doit tomber", state.loading)
         assertFalse(state.hasSize)
     }
@@ -247,6 +254,35 @@ class DrawCanvasFlowTest {
         assertEquals("Megapixels", state.settings["model_type"])
         assertEquals("true", state.settings["use_hd"])
         assertEquals(1024, state.targetWidth)
+    }
+
+    @Test
+    fun une_session_directe_avec_chemin_de_base_ouvre_la_session_sur_le_prefixe() {
+        // Adresse des Réglages : {base}/comfy — le pack est derrière un
+        // sous-chemin. La sonde a répondu 200 à cette adresse : l'ouverture doit
+        // viser les mêmes chemins préfixés (avant correctif : aucun appel
+        // réseau et un faux HTTP 400).
+        val session = """{"width":640,"height":480,"mode":"crop","state":"pending","settings":{}}"""
+        val pack = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/comfy/aih/draw/tok7/image" -> MockResponse().setResponseCode(204)
+                    path == "/comfy/aih/draw-session/tok7" ->
+                        MockResponse().setResponseCode(200).setBody(session)
+                    else -> MockResponse().setResponseCode(404).setBody("""{"error":"inconnu"}""")
+                }
+            }
+        }
+        val vm = viewModel(pack)
+        vm.open(server.url("/comfy/aih/draw/tok7?l=fr").toString())
+        scheduler.advanceUntilIdle()
+
+        val state = vm.state.value
+        assertTrue("la session s'ouvre malgré le préfixe : ${state.outcome}", state.hasSize)
+        assertEquals(640, state.width)
+        assertEquals(DrawResizeMode.CROP, state.resizeMode)
+        assertTrue(state.outcome is DrawSessionOutcome.Ready)
     }
 
     @Test

@@ -71,7 +71,14 @@ class DrawCanvasViewModel(
         val resolved = DrawTransport.targets(url)
         targets = resolved
         if (resolved == null) {
-            dispatch(DrawCanvasEvent.SessionFailed(DrawSessionOutcome.HttpError(400)))
+            dispatch(
+                DrawCanvasEvent.SessionFailed(
+                    DrawSessionOutcome.HttpError(
+                        code = 400,
+                        detail = "lien de dessin illisible (attendu : …/aih/draw/<jeton> ou …/api/comfy/draw/<jeton>)",
+                    )
+                )
+            )
             return
         }
         loadJob = viewModelScope.launch {
@@ -88,9 +95,11 @@ class DrawCanvasViewModel(
         val imageBytes = when (val image = api.fetchImage(target.imageUrl)) {
             is ApiResult.Ok -> image.value
             is ApiResult.HttpError -> return DrawCanvasEvent.SessionFailed(
-                DrawSessionOutcome.HttpError(image.code, image.reason)
+                DrawSessionOutcome.HttpError(image.code, image.reason, image.message)
             )
-            is ApiResult.Failure -> return DrawCanvasEvent.SessionFailed(DrawSessionOutcome.NetworkError)
+            is ApiResult.Failure -> return DrawCanvasEvent.SessionFailed(
+                DrawSessionOutcome.NetworkError(image.message)
+            )
         }
 
         // 2) Cible + réglages de la node (session en direct, taille par défaut
@@ -98,9 +107,11 @@ class DrawCanvasViewModel(
         val info = when (val session = api.session(target)) {
             is ApiResult.Ok -> session.value
             is ApiResult.HttpError -> return DrawCanvasEvent.SessionFailed(
-                DrawSessionOutcome.HttpError(session.code, session.reason)
+                DrawSessionOutcome.HttpError(session.code, session.reason, session.message)
             )
-            is ApiResult.Failure -> return DrawCanvasEvent.SessionFailed(DrawSessionOutcome.NetworkError)
+            is ApiResult.Failure -> return DrawCanvasEvent.SessionFailed(
+                DrawSessionOutcome.NetworkError(session.message)
+            )
         }
 
         // 3) L'image de la session devient le FOND du canvas (l'utilisateur

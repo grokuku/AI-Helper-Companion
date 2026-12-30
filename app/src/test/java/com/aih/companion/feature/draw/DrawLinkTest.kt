@@ -9,6 +9,8 @@ import org.junit.Test
 /** Validation pure des liens de la page de dessin (QR de AIHPhoneCanvas). */
 class DrawLinkTest {
 
+    private val directSansPrefixe = "http://192.168.1.20:8188/aih/draw/tok123?l=fr"
+
     @Test
     fun lien_du_relais_ai_helper_accepte_et_normalise() {
         val result = DrawLink.validate("http://192.168.1.100:5000/api/comfy/draw/abcDEF_-123?l=fr")
@@ -128,6 +130,47 @@ class DrawLinkTest {
             DrawLink.normalize(" http://host/api/comfy/draw/abc?l=fr "),
         )
         assertNull(DrawLink.normalize("javascript:alert(1)"))
+    }
+
+    @Test
+    fun chemin_de_base_devant_le_chemin_de_dessin_est_conserve() {
+        // Pack servi derrière un sous-chemin de reverse proxy (adresse saisie
+        // dans les Réglages : http://hote:8188/comfy) : le préfixe fait partie
+        // du lien et doit survivre à la normalisation.
+        val valid = DrawLink.validate("http://192.168.1.20:8188/comfy/aih/draw/tok123?l=fr") as DrawLinkResult.Valid
+        assertEquals("http://192.168.1.20:8188/comfy/aih/draw/tok123?l=fr", valid.url)
+        assertEquals("tok123", valid.token)
+        assertEquals("/comfy", valid.prefix)
+        assertFalse(valid.relayed)
+
+        assertEquals(
+            "http://hote/comfy",
+            DrawLink.baseOf("http://hote/comfy/aih/draw/tok123?l=fr"),
+        )
+        // Sans préfixe : base = origine, et la base est nulle hors lien de dessin.
+        assertEquals("http://192.168.1.20:8188", DrawLink.baseOf(directSansPrefixe))
+        assertNull(DrawLink.baseOf("http://hote/api/media/1"))
+        assertNull(DrawLink.baseOf(null))
+        assertEquals("", (DrawLink.validate(directSansPrefixe) as DrawLinkResult.Valid).prefix)
+    }
+
+    @Test
+    fun chemin_de_base_biscornu_est_refuse() {
+        listOf(
+            // segment vide (double slash), remontée de dossier, encodage
+            "http://host//aih/draw/tok",
+            "http://host/a/../aih/draw/tok",
+            "http://host/%2e%2e/aih/draw/tok",
+            "http://host/..%2f/aih/draw/tok",
+            "http://host/espace /aih/draw/tok",
+        ).forEach { raw ->
+            assertTrue(raw, DrawLink.validate(raw) is DrawLinkResult.Invalid)
+        }
+        // Deux chemins de dessin empilés : le PREMIER compte, le jeton porte un
+        // « / » et il est donc refusé (aucun préfixe exotique n'est accepté).
+        assertTrue(
+            DrawLink.validate("http://host/aih/draw/x/aih/draw/tok") is DrawLinkResult.Invalid,
+        )
     }
 
     @Test

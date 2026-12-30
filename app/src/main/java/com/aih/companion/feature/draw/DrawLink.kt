@@ -10,13 +10,20 @@ import java.net.URISyntaxException
  * - [Valid.token] : jeton de session (usage unique) extrait du chemin ;
  * - [Valid.relayed] : vrai si la page passe par le relais AI-Helper
  *   (`/api/comfy/draw/<jeton>`), faux si elle est servie par le pack
- *   (`/aih/draw/<jeton>`).
+ *   (`/aih/draw/<jeton>`) ;
+ * - [Valid.prefix] : CHEMIN DE BASE devant `/aih/draw/<jeton>` (vide en
+ *   temps normal), par ex. `/comfy` quand le pack est servi derrière un
+ *   sous-chemin de reverse proxy — c'est le chemin saisi dans les Réglages
+ *   (« Adresse de mon ComfyUI sur le réseau local ») qui le porte. Toutes les
+ *   routes de la session (image, envoi, état, taille) doivent le conserver.
  */
 sealed class DrawLinkResult {
     data class Valid(
         val url: String,
         val token: String,
         val relayed: Boolean,
+        /** Chemin de base devant `/<relais|aih>/draw/<jeton>` (vide en général). */
+        val prefix: String = "",
     ) : DrawLinkResult()
 
     data class Invalid(val message: String) : DrawLinkResult()
@@ -39,7 +46,22 @@ object DrawLink {
     /** Préfixe du pack (page servie par ComfyUI-AI-Helper lui-même). */
     const val DIRECT_PREFIX = "/aih/draw/"
 
-    private val PATH_RE = Regex("^/(api/comfy|aih)/draw/(.+?)/?$")
+    /**
+     * Chemin de dessin, avec un éventuel CHEMIN DE BASE devant (`/comfy/aih/draw/<jeton>`).
+     *
+     * Le préfixe est paresseux : c'est la PREMIÈRE occurrence de
+     * `/api/comfy/draw/` ou `/aih/draw/` qui compte, donc un chemin biscornu
+     * (`/aih/draw/x/aih/draw/<jeton>`) donne un jeton invalide (avec `/`) et
+     * non un préfixe exotique.
+     */
+    private val PATH_RE = Regex("^(.*?)/(api/comfy|aih)/draw/(.+?)/?$")
+
+    /**
+     * Segments autorisés pour le chemin de base : alphanumériques et `_ ~ - .`
+     * (pas de `%`, pas de segment vide ni `.`/`..` : le premier caractère d'un
+     * segment ne peut pas être un point).
+     */
+    private val PREFIX_RE = Regex("^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$")
 
     /**
      * Le jeton du pack est `secrets.token_urlsafe(16)` → `[A-Za-z0-9_-]`.
@@ -86,13 +108,21 @@ object DrawLink {
                 "Ce lien n'est pas une page de dessin AIH (chemin attendu : " +
                     "$RELAY_PREFIX<jeton> ou $DIRECT_PREFIX<jeton>)."
             )
-        val kind = match.groupValues[1]
-        val token = match.groupValues[2]
+        val rawPrefix = match.groupValues[1].orEmpty()
+        if (rawPrefix.isNotEmpty() && !PREFIX_RE.matches(rawPrefix)) {
+            return DrawLinkResult.Invalid(
+                "Chemin de base refusé dans le lien : seuls des segments simples " +
+                    "(lettres, chiffres, « _ - . ~ ») sont acceptés devant " +
+                    "$RELAY_PREFIX<jeton> ou $DIRECT_PREFIX<jeton>."
+            )
+        }
+        val kind = match.groupValues[2]
+        val token = match.groupValues[3]
         if (!TOKEN_RE.matches(token)) {
             return DrawLinkResult.Invalid("Jeton de dessin invalide dans le lien.")
         }
 
-        val path = "/$kind/draw/$token"
+        val path = "$rawPrefix/$kind/draw/$token"
         val lang = LANG_RE.find(uri.rawQuery.orEmpty())?.groupValues?.get(1)?.lowercase()
             ?.takeIf { it in ALLOWED_LANGS }
         val query = if (lang != null) "?l=$lang" else ""
@@ -101,6 +131,7 @@ object DrawLink {
             url = "$scheme://$authority$path$query",
             token = token,
             relayed = kind == "api/comfy",
+            prefix = rawPrefix,
         )
     }
 
@@ -120,6 +151,27 @@ object DrawLink {
             return false
         }
         return path.startsWith(RELAY_PREFIX)
+    }
+
+    /**
+     * Base de service d'un lien valide : `{schéma}://{hôte[:port]}{préfixe}`
+     * (`http://192.168.1.20:8188` ou `http://hote/comfy`), ou `null` si le lien
+     * n'est pas un lien de dessin.
+     *
+     * Sert aux messages d'erreur : l'utilisateur doit voir QUELLE adresse a
+     * échoué (pack en direct ou relais).
+     */
+    fun baseOf(url: String?): String? {
+        val valid = validate(url.orEmpty()) as? DrawLinkResult.Valid ?: return null
+        val uri: URI = try {
+            URI(valid.url)
+        } catch (e: URISyntaxException) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val authority = uri.rawAuthority.orEmpty()
+        if (scheme.isEmpty() || authority.isEmpty()) return null
+        return "$scheme://$authority${valid.prefix}"
     }
 
     /**

@@ -61,9 +61,28 @@ data class DrawStroke(
 sealed class DrawSessionOutcome {
     data class Ready(val width: Int, val height: Int, val hasImage: Boolean) : DrawSessionOutcome()
 
-    data class HttpError(val code: Int, val reason: String? = null) : DrawSessionOutcome()
+    /**
+     * Réponse HTTP en échec de l'ouverture (ou de la lecture de session).
+     *
+     * @param code statut HTTP (404 jeton inconnu, 410 session expirée…).
+     * @param reason motif machine `X-AIH-Reason` du relais AI-Helper, sinon `null`.
+     * @param detail message du serveur (`{"error": "…"}`) — affiché pour le
+     *   diagnostic : sans lui, un 404 du pack et un 404 d'un portail se
+     *   ressemblent.
+     */
+    data class HttpError(
+        val code: Int,
+        val reason: String? = null,
+        val detail: String? = null,
+    ) : DrawSessionOutcome()
 
-    object NetworkError : DrawSessionOutcome()
+    /**
+     * Le serveur n'a pas répondu : réseau coupé, hôte/port injoignable,
+     * timeout, TLS refusé… [detail] porte la cause technique (message de
+     * l'exception) pour que l'écran ne se contente pas d'un « injoignable »
+     * muet.
+     */
+    data class NetworkError(val detail: String? = null) : DrawSessionOutcome()
 }
 
 /** Message discret affiché après un envoi réussi (on reste sur le canvas). */

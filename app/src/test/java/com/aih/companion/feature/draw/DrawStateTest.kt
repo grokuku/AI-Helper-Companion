@@ -118,7 +118,7 @@ class DrawStateTest {
         assertEquals(DrawStatus.ERROR, http404.status)
         assertTrue(http404.message!!.contains("404"))
 
-        val offline = reduceDraw(loading, DrawEvent.PageNetworkError)
+        val offline = reduceDraw(loading, DrawEvent.PageNetworkError())
         assertEquals(DrawStatus.ERROR, offline.status)
         assertTrue(offline.message!!.contains("injoignable"))
 
@@ -263,6 +263,66 @@ class DrawStateTest {
         assertTrue(state.message!!.contains("expiré"))
     }
 
+    // ── diagnostic : l'échec du DIRECT dit OÙ et POURQUOI ──────────────
+
+    @Test
+    fun un_404_du_pack_en_direct_parle_du_pack_et_des_reglages() {
+        val directLink = "http://192.168.1.20:8188/aih/draw/tok123?l=fr"
+        val loading = reduceDraw(DrawState(), DrawEvent.Open(directLink))
+        val notFound = reduceDraw(
+            loading,
+            DrawEvent.PageHttpError(404, null, "session de dessin introuvable"),
+        )
+        assertEquals(DrawStatus.ERROR, notFound.status)
+        val message = notFound.message!!
+        assertTrue("le code reste", message.contains("404"))
+        assertTrue("l'adresse des Réglages est en cause", message.contains("Réglages"))
+        assertTrue("le message du pack est conservé", message.contains("introuvable"))
+
+        // Le même 404 derrière le RELAIS garde son message générique (le pack
+        // n'est pas forcément en cause : le relais a pu perdre le jeton).
+        val relayed = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageHttpError(404, null, "lien inconnu"),
+        )
+        assertFalse(relayed.message!!.contains("Réglages"))
+    }
+
+    @Test
+    fun un_echec_reseau_dit_quelle_adresse_et_quelle_cause() {
+        val directLink = "http://192.168.1.20:8188/aih/draw/tok123?l=fr"
+        val loading = reduceDraw(DrawState(), DrawEvent.Open(directLink))
+        val failed = reduceDraw(
+            loading,
+            DrawEvent.PageNetworkError("Failed to connect to /192.168.1.20:8188"),
+        )
+        val message = failed.message!!
+        assertTrue("injoignable", message.contains("injoignable"))
+        assertTrue("l'adresse visée est nommée", message.contains("http://192.168.1.20:8188"))
+        assertTrue("le mode est nommé", message.contains("pack ComfyUI"))
+        assertTrue("la cause technique est là", message.contains("Failed to connect"))
+
+        // Relais : l'adresse du relais est nommée, pas celle du pack.
+        val relayFailed = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageNetworkError("timeout"),
+        )
+        assertTrue(relayFailed.message!!.contains("relais AI-Helper"))
+        assertTrue(relayFailed.message!!.contains("192.168.1.100:5000"))
+    }
+
+    @Test
+    fun un_message_de_serveur_est_ajoute_au_diagnostic_http() {
+        val state = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageHttpError(503, DrawReason.RELAY_NOT_CONFIGURED, "relais non configuré"),
+        )
+        val message = state.message!!
+        assertTrue("le code reste", message.contains("HTTP 503"))
+        assertTrue("la cause reste", message.contains("comfy_base_url"))
+        assertTrue("le message du serveur suit", message.contains("relais non configuré"))
+    }
+
     @Test
     fun is_relayed_distingue_le_relais_du_pack_direct() {
         assertTrue(DrawLink.isRelayed(relayLink))
@@ -284,7 +344,7 @@ class DrawStateTest {
     fun reessayer_relance_le_chargement_du_meme_lien() {
         val failed = reduceDraw(
             reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
-            DrawEvent.PageNetworkError,
+            DrawEvent.PageNetworkError(),
         )
         val retried = reduceDraw(failed, DrawEvent.Retry)
         assertEquals(DrawStatus.LOADING, retried.status)
