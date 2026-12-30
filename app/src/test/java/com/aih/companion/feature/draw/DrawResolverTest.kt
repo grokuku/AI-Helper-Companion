@@ -1,6 +1,7 @@
 package com.aih.companion.feature.draw
 
 import com.aih.companion.core.net.AppNet
+import com.aih.companion.core.prefs.TransportMode
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -109,7 +110,7 @@ class DrawResolverTest {
         val resolution = DrawResolver.resolve(
             link = relayValid(),
             directBase = packBase,
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             probe = { url, ms ->
                 probed = url
                 timeout = ms
@@ -130,7 +131,7 @@ class DrawResolverTest {
         val resolution = DrawResolver.resolve(
             link = directValid(),
             directBase = packBase,
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             probe = { _, _ ->
                 calls++
                 200
@@ -145,12 +146,12 @@ class DrawResolverTest {
     // ── repli relais : préférence coupée, base vide/invalide, échec, timeout
 
     @Test
-    fun preference_desactivee_ouvre_le_relais_sans_sonde() {
+    fun mode_proxy_ouvre_le_relais_sans_sonde() {
         var calls = 0
         val resolution = DrawResolver.resolve(
             link = relayValid(),
             directBase = packBase,
-            preferDirect = false,
+            transportMode = TransportMode.PROXY,
             probe = { _, _ ->
                 calls++
                 200
@@ -169,7 +170,7 @@ class DrawResolverTest {
         val resolution = DrawResolver.resolve(
             link = relayValid(),
             directBase = "   ",
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             probe = { _, _ ->
                 calls++
                 200
@@ -187,7 +188,7 @@ class DrawResolverTest {
         val resolution = DrawResolver.resolve(
             link = relayValid(),
             directBase = "ftp://192.168.1.20:8188",
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             probe = { _, _ ->
                 calls++
                 200
@@ -207,7 +208,7 @@ class DrawResolverTest {
             val resolution = DrawResolver.resolve(
                 link = relayValid(),
                 directBase = packBase,
-                preferDirect = true,
+                transportMode = TransportMode.AUTO,
                 probe = { _, _ -> code },
             )
             assertEquals("code $code", DrawMode.RELAY, resolution.mode)
@@ -217,7 +218,7 @@ class DrawResolverTest {
                 "http://192.168.1.20:8188/aih/draw/tok123?l=fr",
                 resolution.directUrl,
             )
-            assertEquals("code $code", DrawNotice.DIRECT_FAILED, resolution.notice)
+            assertEquals("code $code", DrawNotice.directFailed(packBase), resolution.notice)
         }
     }
 
@@ -229,7 +230,7 @@ class DrawResolverTest {
         val resolution = DrawResolver.resolve(
             link = relayValid(),
             directBase = packBase,
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             directKoUntil = 1_000_000L + DrawResolver.DIRECT_KO_TTL_MS,
             now = { 1_000_000L },
             probe = { _, _ ->
@@ -247,7 +248,7 @@ class DrawResolverTest {
         val after = DrawResolver.resolve(
             link = relayValid(),
             directBase = packBase,
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             directKoUntil = 1_000_000L,
             now = { 1_000_000L + DrawResolver.DIRECT_KO_TTL_MS },
             probe = { _, _ ->
@@ -275,7 +276,7 @@ class DrawResolverTest {
         DrawResolver.resolve(
             link = relayValid(),
             directBase = packBase,
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             now = { 0L },
             probe = { _, ms ->
                 timeout = ms
@@ -292,7 +293,7 @@ class DrawResolverTest {
         DrawResolver.resolve(
             link = relayValid(),
             directBase = packBase,
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             now = { 0L },
             probe = slowProbe,
         )
@@ -305,7 +306,7 @@ class DrawResolverTest {
         val resolution = DrawResolver.resolve(
             link = relayValid(),
             directBase = packBase,
-            preferDirect = true,
+            transportMode = TransportMode.AUTO,
             now = sequenceOf(0L, DrawResolver.BUDGET_MS).iterator()::next,
             probe = { _, _ ->
                 calls++
@@ -314,7 +315,166 @@ class DrawResolverTest {
         )
         assertEquals("budget épuisé ⇒ aucune attente ajoutée", 0, calls)
         assertEquals(DrawMode.RELAY, resolution.mode)
-        assertEquals(DrawNotice.DIRECT_FAILED, resolution.notice)
+        assertEquals(DrawNotice.directFailed(packBase), resolution.notice)
+    }
+
+    // ── matrice : mode de transport × adresse du pack ──────────────────────
+
+    @Test
+    fun matrice_proxy_relais_seulement_quelle_que_soit_l_adresse() {
+        for (base in listOf("", packBase, "ftp://192.168.1.20:8188")) {
+            var calls = 0
+            val resolution = DrawResolver.resolve(
+                link = relayValid(),
+                directBase = base,
+                transportMode = TransportMode.PROXY,
+                probe = { _, _ ->
+                    calls++
+                    200
+                },
+            )
+            assertEquals("adresse « $base » : aucune sonde", 0, calls)
+            assertEquals("adresse « $base »", DrawMode.RELAY, resolution.mode)
+            assertEquals(relayLink, resolution.url)
+            assertNull("adresse « $base » : aucun repli symétrique en PROXY", resolution.directUrl)
+            assertNull(resolution.notice)
+            assertNull("adresse « $base » : aucune erreur, le relais répond", resolution.error)
+            assertTrue("adresse « $base »", resolution.directOnly.not())
+        }
+    }
+
+    @Test
+    fun matrice_auto_selon_l_adresse_et_la_sonde() {
+        // Adresse vide → relais, sans sonde ni message.
+        var calls = 0
+        val blank = DrawResolver.resolve(
+            link = relayValid(), directBase = "", transportMode = TransportMode.AUTO,
+            probe = { _, _ -> calls++; 200 },
+        )
+        assertEquals(0, calls)
+        assertEquals(DrawMode.RELAY, blank.mode)
+        assertNull(blank.notice)
+
+        // Adresse invalide → relais + message, sans sonde.
+        val invalid = DrawResolver.resolve(
+            link = relayValid(), directBase = "ftp://mauvais", transportMode = TransportMode.AUTO,
+            probe = { _, _ -> calls++; 200 },
+        )
+        assertEquals(0, calls)
+        assertEquals(DrawMode.RELAY, invalid.mode)
+        assertEquals(DrawNotice.BAD_BASE, invalid.notice)
+
+        // Adresse valide + sonde 200 → direct.
+        val ok = DrawResolver.resolve(
+            link = relayValid(), directBase = packBase, transportMode = TransportMode.AUTO,
+            probe = { _, _ -> 200 },
+        )
+        assertEquals(DrawMode.DIRECT, ok.mode)
+        assertEquals("http://192.168.1.20:8188/aih/draw/tok123?l=fr", ok.url)
+        assertNull(ok.notice)
+
+        // Adresse valide + sonde en échec → relais, avec l'adresse testée.
+        val ko = DrawResolver.resolve(
+            link = relayValid(), directBase = packBase, transportMode = TransportMode.AUTO,
+            probe = { _, _ -> null },
+        )
+        assertEquals(DrawMode.RELAY, ko.mode)
+        assertEquals(relayLink, ko.url)
+        assertEquals(DrawNotice.directFailed(packBase), ko.notice)
+        assertTrue("l'adresse testée est dans le message", ko.notice!!.contains(packBase))
+        assertEquals("repli symétrique conservé", "http://192.168.1.20:8188/aih/draw/tok123?l=fr", ko.directUrl)
+    }
+
+    @Test
+    fun matrice_direct_adresse_valide_et_pack_joignable_donne_le_direct() {
+        var probed: String? = null
+        val resolution = DrawResolver.resolve(
+            link = relayValid(),
+            directBase = packBase,
+            transportMode = TransportMode.DIRECT,
+            probe = { url, _ ->
+                probed = url
+                200
+            },
+        )
+        assertEquals("http://192.168.1.20:8188/aih/draw-session/tok123", probed)
+        assertEquals(DrawMode.DIRECT, resolution.mode)
+        assertEquals("http://192.168.1.20:8188/aih/draw/tok123?l=fr", resolution.url)
+        assertEquals(resolution.url, resolution.directUrl)
+        assertTrue(resolution.directOnly)
+        assertNull(resolution.error)
+        assertNull(resolution.notice)
+    }
+
+    @Test
+    fun matrice_direct_pack_injoignable_reste_en_direct_et_le_dit() {
+        // Aucun code 200 (404, portail 302, 500, timeout/réseau `null`) : le mode
+        // « Direct ComfyUI » NE RETOMBE JAMAIS sur le relais AI-Helper.
+        for (code in listOf<Int?>(404, 302, 500, 0, null)) {
+            val resolution = DrawResolver.resolve(
+                link = relayValid(),
+                directBase = packBase,
+                transportMode = TransportMode.DIRECT,
+                probe = { _, _ -> code },
+            )
+            assertEquals("code $code", DrawMode.DIRECT, resolution.mode)
+            assertTrue("code $code : direct seulement", resolution.directOnly)
+            assertTrue("code $code : le relais n'est PAS la cible", resolution.url != relayLink)
+            assertTrue(
+                "code $code : l'erreur nomme l'adresse testée",
+                resolution.error.orEmpty().contains(packBase),
+            )
+            assertTrue(
+                "code $code : injoignable / timeout dit explicitement",
+                resolution.error.orEmpty().contains("injoignable"),
+            )
+            assertNull("code $code : aucun repli silencieux", resolution.notice)
+        }
+    }
+
+    @Test
+    fun matrice_direct_adresse_vide_ou_invalide_est_une_erreur_franche() {
+        var calls = 0
+        for (base in listOf("", "   ", "ftp://192.168.1.20:8188", "192.168.1.20:8188")) {
+            val resolution = DrawResolver.resolve(
+                link = relayValid(),
+                directBase = base,
+                transportMode = TransportMode.DIRECT,
+                probe = { _, _ ->
+                    calls++
+                    200
+                },
+            )
+            assertEquals("adresse « $base »", DrawMode.DIRECT, resolution.mode)
+            assertTrue("adresse « $base »", resolution.directOnly)
+            assertTrue("adresse « $base » : message présent", !resolution.error.isNullOrBlank())
+            assertTrue(
+                "adresse « $base » : le relais n'est jamais ouvert",
+                resolution.url != relayLink,
+            )
+        }
+        assertEquals("aucune sonde sans adresse exploitable", 0, calls)
+    }
+
+    @Test
+    fun matrice_direct_ignore_le_cache_de_KO_et_sonde_quand_meme() {
+        // En AUTO, le KO mémorisé 5 min court-circuite la sonde ; en DIRECT il n'y
+        // a pas de relais de repli : on re-sonde quand même.
+        var calls = 0
+        val resolution = DrawResolver.resolve(
+            link = relayValid(),
+            directBase = packBase,
+            transportMode = TransportMode.DIRECT,
+            directKoUntil = 1_000_000L + DrawResolver.DIRECT_KO_TTL_MS,
+            now = { 1_000_000L },
+            probe = { _, _ ->
+                calls++
+                200
+            },
+        )
+        assertEquals(1, calls)
+        assertEquals(DrawMode.DIRECT, resolution.mode)
+        assertNull(resolution.error)
     }
 
     // ── sonde réseau réelle (MockWebServer) ────────────────────────────────

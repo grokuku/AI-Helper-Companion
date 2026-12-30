@@ -16,8 +16,11 @@ import java.io.ByteArrayOutputStream
  *
  * Ordre de composition :
  *
- *  1. la feuille (blanc visible à l'écran ; à l'export, blanc UNIQUEMENT si
- *     « fond transparent » est décoché) ;
+ *  1. la feuille : à l'écran un DAMIER DE TRANSPARENCE quand « fond transparent »
+ *     est actif (il montre où le dessin est transparent), sinon un fond PLEIN
+ *     [DrawCanvas.DEFAULT_PAPER_COLOR] (brun pastel clair) ; à l'export, le fond
+ *     plein est peint (alpha OPAQUE) sauf si « fond transparent » est actif —
+ *     le damier n'est JAMAIS exporté ;
  *  2. l'image de départ (image courante de la node) ajustée « contain » au
  *     canvas — jamais gommée : c'est le fond ;
  *  3. un calque « encre » (saveLayer) qui porte les images importées puis les
@@ -37,6 +40,58 @@ object DrawCanvasRender {
 
     private val IMAGE_PAINT = Paint(Paint.FILTER_BITMAP_FLAG)
     private val CLEAR = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+
+    /**
+     * Damier de TRANSPARENCE derrière le canvas (AFFICHAGE seulement — jamais
+     * exporté dans le PNG) : carreaux gris/blanc alternés, en coordonnées du
+     * canvas (il suit donc le zoom et le déplacement avec le dessin).
+     */
+    fun drawCheckerboard(canvas: Canvas, width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        val cell = DrawCanvas.checkerCell(width, height)
+        val paint = try {
+            Paint().apply {
+                shader = android.graphics.BitmapShader(
+                    checkerTile(cell),
+                    android.graphics.Shader.TileMode.REPEAT,
+                    android.graphics.Shader.TileMode.REPEAT,
+                )
+            }
+        } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }
+        if (paint == null) {
+            // Repli sans shader (allocation impossible) : fond clair uni.
+            canvas.drawColor(DrawCanvas.CHECKER_LIGHT)
+            return
+        }
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+    }
+
+    /** Motif 2×2 carreaux (répété par le [BitmapShader]) — mis en cache par taille. */
+    private fun checkerTile(cell: Int): Bitmap {
+        val cached = tileCache
+        if (cached != null && tileCell == cell) return cached
+        val tile = Bitmap.createBitmap(cell * 2, cell * 2, Bitmap.Config.ARGB_8888)
+        val painter = Canvas(tile)
+        val light = Paint().apply { color = DrawCanvas.CHECKER_LIGHT }
+        val dark = Paint().apply { color = DrawCanvas.CHECKER_DARK }
+        val side = (cell * 2).toFloat()
+        painter.drawRect(0f, 0f, side, side, light)
+        painter.drawRect(0f, 0f, cell.toFloat(), cell.toFloat(), dark)
+        painter.drawRect(cell.toFloat(), cell.toFloat(), side, side, dark)
+        tileCache = tile
+        tileCell = cell
+        return tile
+    }
+
+    @Volatile
+    private var tileCache: Bitmap? = null
+
+    @Volatile
+    private var tileCell: Int = 0
 
     /**
      * Décode des octets d'image en bitmap ARGB_8888 sous-échantillonné pour ne
@@ -65,8 +120,9 @@ object DrawCanvasRender {
     /**
      * Dessine le canvas dans son repère « image » (0,0 → width,height).
      *
-     * @param paper vrai pour peindre la feuille blanche (affichage) ; faux pour
-     *   laisser le fond transparent (export PNG d'un masque).
+     * @param paper vrai pour peindre le fond PLEIN [DrawCanvas.DEFAULT_PAPER_COLOR]
+     *   (brun pastel clair, alpha opaque) ; faux pour laisser le fond transparent
+     *   (le damier de l'écran reste alors visible, et l'export garde l'alpha).
      */
     fun render(canvas: Canvas, state: DrawCanvasState, images: Map<String, Bitmap>, paper: Boolean) {
         val width = state.width
@@ -74,7 +130,7 @@ object DrawCanvasRender {
         if (width <= 0 || height <= 0) return
         val save = canvas.save()
         canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
-        if (paper) canvas.drawColor(android.graphics.Color.WHITE)
+        if (paper) canvas.drawColor(DrawCanvas.DEFAULT_PAPER_COLOR)
 
         state.background?.let { id -> images[id]?.let { drawFitted(canvas, it, width, height) } }
 
@@ -88,7 +144,10 @@ object DrawCanvasRender {
 
     /**
      * Exporte le canvas en PNG (ARGB_8888, `null` si l'allocation échoue).
-     * Le fond est transparent sauf si l'utilisateur a décoché « fond transparent ».
+     *
+     * Le fond est PLEIN (brun pastel clair, alpha opaque) par défaut ; il reste
+     * transparent seulement si l'utilisateur a activé « fond transparent ». Le
+     * damier de transparence n'est JAMAIS exporté (c'est un affichage).
      */
     fun exportPng(state: DrawCanvasState, images: Map<String, Bitmap>): ByteArray? {
         val width = state.width

@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import com.aih.companion.core.prefs.TransportMode
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -313,5 +314,113 @@ class DrawCanvasFlowTest {
         assertTrue(outcome is DrawSessionOutcome.HttpError)
         assertEquals(400, (outcome as DrawSessionOutcome.HttpError).code)
         assertTrue("aucun appel réseau pour un lien refusé", pack.seen.isEmpty())
+    }
+
+    // ── matrice « mode de transport × adresse » : qui reçoit l'image ? ────────
+
+    /** Faux serveur qui répond aux routes du PACK et du RELAIS (même hôte). */
+    private inner class BothHostsPack : Dispatcher() {
+        val posts: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.path.orEmpty()
+            return when {
+                request.method == "POST" -> {
+                    posts.add(path)
+                    MockResponse().setResponseCode(200)
+                        .setBody("""{"name":"img_ab12.png","width":800,"height":600,"mode":"crop"}""")
+                }
+
+                path.contains("draw-session/") -> MockResponse().setResponseCode(200)
+                    .setBody("""{"width":800,"height":600,"mode":"crop","state":"pending","settings":{}}""")
+
+                path.contains("node-image/size") -> MockResponse().setResponseCode(200)
+                    .setBody("""{"width":800,"height":600}""")
+
+                path.endsWith("/image") -> MockResponse().setResponseCode(204)
+
+                else -> MockResponse().setResponseCode(404).setBody("""{"error":"inconnu"}""")
+            }
+        }
+    }
+
+    @Test
+    fun matrice_du_mode_de_transport_l_envoi_part_sur_l_hote_qui_a_gagne() {
+        // Le mode de transport décide seul de l'hôte : en AUTO/DIRECT (sonde 200),
+        // l'image part au PACK — jamais au relais AI-Helper (dont le refus 403
+        // host_forbidden masquait l'échec du pack). En PROXY, elle part au relais.
+        val cases = listOf(
+            TransportMode.AUTO to "/aih/draw/tok123",
+            TransportMode.DIRECT to "/aih/draw/tok123",
+            TransportMode.PROXY to "/api/comfy/draw/tok123",
+        )
+        for ((mode, expectedPost) in cases) {
+            val pack = BothHostsPack()
+            val server = MockWebServer()
+            server.dispatcher = pack
+            server.start()
+            try {
+                val base = server.url("/").toString().trimEnd('/')
+                val relayLink = DrawLinkResult.Valid(
+                    url = server.url("/api/comfy/draw/tok123?l=fr").toString(),
+                    token = "tok123",
+                    relayed = true,
+                )
+                val resolution = DrawResolver.resolve(
+                    link = relayLink,
+                    directBase = base,
+                    transportMode = mode,
+                    probe = { _, _ -> 200 },
+                )
+                val api = DrawCanvasApi(
+                    OkHttpClient.Builder()
+                        .connectTimeout(5, TimeUnit.SECONDS)
+                        .readTimeout(5, TimeUnit.SECONDS)
+                        .build()
+                )
+                val vm = DrawCanvasViewModel(api = api, io = main, decode = { null })
+                vm.open(resolution.url)
+                scheduler.advanceUntilIdle()
+                assertTrue("$mode : session chargée (${vm.state.value.outcome})", vm.state.value.hasSize)
+
+                vm.send { byteArrayOf(1, 2, 3, 4) }
+                scheduler.advanceUntilIdle()
+
+                assertEquals("$mode : un seul envoi", listOf(expectedPost), pack.posts.toList())
+                assertEquals("$mode : envoi accepté", DRAW_SENT_NOTICE, vm.state.value.notice)
+            } finally {
+                server.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun matrice_mode_direct_sans_adresse_n_atteint_ni_le_pack_ni_le_relais() {
+        // DIRECT + adresse vide : la résolution ne produit AUCUNE cible ouvrable
+        // (erreur franche). Rien ne doit partir vers le relais AI-Helper.
+        val pack = BothHostsPack()
+        val server = MockWebServer()
+        server.dispatcher = pack
+        server.start()
+        try {
+            val relayLink = DrawLinkResult.Valid(
+                url = server.url("/api/comfy/draw/tok123?l=fr").toString(),
+                token = "tok123",
+                relayed = true,
+            )
+            val resolution = DrawResolver.resolve(
+                link = relayLink,
+                directBase = "",
+                transportMode = TransportMode.DIRECT,
+                probe = { _, _ -> 200 },
+            )
+            assertEquals(DrawMode.DIRECT, resolution.mode)
+            assertTrue(resolution.directOnly)
+            assertTrue("l'erreur est présente", !resolution.error.isNullOrBlank())
+            assertTrue("aucune cible ouvrable", resolution.url.isBlank())
+            assertEquals("aucune requête réseau", 0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
     }
 }

@@ -2,15 +2,24 @@ package com.aih.companion.core.prefs
 
 import com.aih.companion.core.net.Http
 
-/** Mode de transport vers ComfyUI (utilisé en P6 ; stocké dès P0). */
+/**
+ * Mode de transport — SEUL sélecteur effectif du chemin réseau (API et dessin).
+ *
+ *  - [PROXY] : relais AI-Helper seulement (le pack n'est jamais contacté) ;
+ *  - [AUTO] : sonde le pack puis repli sur le relais AI-Helper ;
+ *  - [DIRECT] : pack seulement (aucun repli : erreur franche s'il est injoignable).
+ */
 enum class TransportMode(val label: String) {
     PROXY("Proxy AI-Helper"),
     DIRECT("Direct ComfyUI"),
     AUTO("Auto");
 
     companion object {
+        /** Mode par défaut quand rien n'a jamais été enregistré : [AUTO]. */
+        val DEFAULT: TransportMode = AUTO
+
         fun fromKey(raw: String?): TransportMode =
-            values().firstOrNull { it.name == raw } ?: PROXY
+            values().firstOrNull { it.name == raw } ?: DEFAULT
     }
 }
 
@@ -18,17 +27,15 @@ enum class TransportMode(val label: String) {
 data class AppSettings(
     val baseUrl: String = "",
     val apiKey: String = "",
+    /**
+     * Adresse du pack ComfyUI — RÉGLAGE UNIQUE, utilisé par l'onglet Dessin
+     * (mode direct/auto) : ex. `http://10.10.0.5:9001`. Vide = aucune tentative
+     * directe.
+     */
     val comfyUrl: String = "",
     val transportMode: TransportMode = TransportMode.PROXY,
     val presetId: String = "",
     val lastTab: String = AppPrefs.DEFAULT_TAB,
-    /**
-     * Adresse du pack ComfyUI sur le réseau local (onglet Dessin, mode direct),
-     * saisie par l'utilisateur (ex. `http://192.168.1.20:8188`). Vide = relais.
-     */
-    val drawDirectUrl: String = "",
-    /** « Préférer le direct sur le réseau local » (défaut ON). */
-    val preferDirect: Boolean = true,
 ) {
     /** Vrai quand l'app peut parler à AI-Helper (URL + clé renseignées). */
     val configured: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank()
@@ -47,13 +54,30 @@ class AppPrefs(private val store: KeyValueStore) {
     fun read(): AppSettings = AppSettings(
         baseUrl = Http.normalizeBase(store.getString(KEY_BASE_URL) ?: ""),
         apiKey = (store.getString(KEY_API_KEY) ?: "").trim(),
-        comfyUrl = Http.normalizeBase(store.getString(KEY_COMFY_URL) ?: ""),
-        transportMode = TransportMode.fromKey(store.getString(KEY_TRANSPORT)),
+        comfyUrl = readComfyUrl(),
+        transportMode = readTransportMode(),
         presetId = (store.getString(KEY_PRESET_ID) ?: "").trim(),
         lastTab = store.getString(KEY_LAST_TAB) ?: DEFAULT_TAB,
-        drawDirectUrl = (store.getString(KEY_DRAW_DIRECT_URL) ?: "").trim(),
-        preferDirect = store.getString(KEY_PREFER_DIRECT) != "0",
     )
+
+    /**
+     * Adresse du pack ComfyUI (réglage unique).
+     *
+     * MIGRATION : les versions antérieures avaient DEUX adresses (celle du bloc
+     * Serveur/Transport et un doublon « Adresse de mon ComfyUI sur le réseau
+     * local » dans la section Dessin, clé [KEY_DRAW_DIRECT_URL]). Si la nouvelle
+     * est vide, l'ancienne est reprise (et la clé ancienne retirée) — sinon
+     * l'adresse qu'avait saisie l'utilisateur serait perdue.
+     */
+    private fun readComfyUrl(): String {
+        val current = Http.normalizeBase(store.getString(KEY_COMFY_URL) ?: "")
+        if (current.isNotEmpty()) return current
+        val legacy = Http.normalizeBase(store.getString(KEY_DRAW_DIRECT_URL) ?: "")
+        if (legacy.isEmpty()) return ""
+        store.putString(KEY_COMFY_URL, legacy)
+        store.remove(KEY_DRAW_DIRECT_URL)
+        return legacy
+    }
 
     fun write(settings: AppSettings) {
         store.putString(KEY_BASE_URL, Http.normalizeBase(settings.baseUrl))
@@ -62,11 +86,6 @@ class AppPrefs(private val store: KeyValueStore) {
         store.putString(KEY_TRANSPORT, settings.transportMode.name)
         store.putString(KEY_PRESET_ID, settings.presetId.trim())
         store.putString(KEY_LAST_TAB, settings.lastTab)
-        // L'adresse du pack est gardée TELLE QUE saisie (la normalisation est
-        // faite à la résolution : taper un « / » ne doit pas être effacé sous
-        // les doigts de l'utilisateur).
-        setDrawDirectUrl(settings.drawDirectUrl)
-        setPreferDirect(settings.preferDirect)
     }
 
     fun setLastTab(tabKey: String) {
@@ -95,21 +114,45 @@ class AppPrefs(private val store: KeyValueStore) {
     }
 
     /**
-     * Adresse du pack ComfyUI sur le réseau local (onglet Dessin, mode direct).
-     * Vide = aucune tentative directe : l'app utilise le relais (le QR).
+     * Adresse du pack ComfyUI (réglage unique, lu par l'onglet Dessin). Gardée
+     * TELLE QUE saisie (la normalisation est faite à la résolution : taper un
+     * « / » ne doit pas être effacé sous les doigts de l'utilisateur).
      */
-    fun getDrawDirectUrl(): String = (store.getString(KEY_DRAW_DIRECT_URL) ?: "").trim()
+    fun getComfyUrl(): String = (store.getString(KEY_COMFY_URL) ?: "").trim()
 
-    fun setDrawDirectUrl(raw: String) {
+    fun setComfyUrl(raw: String) {
         val clean = raw.trim()
-        if (clean.isEmpty()) store.remove(KEY_DRAW_DIRECT_URL) else store.putString(KEY_DRAW_DIRECT_URL, clean)
+        if (clean.isEmpty()) store.remove(KEY_COMFY_URL) else store.putString(KEY_COMFY_URL, clean)
     }
 
-    /** « Préférer le direct sur le réseau local » (défaut ON). */
-    fun getPreferDirect(): Boolean = store.getString(KEY_PREFER_DIRECT) != "0"
+    /** Mode de transport effectif (voir [TransportMode]). */
+    fun getTransportMode(): TransportMode = readTransportMode()
 
-    fun setPreferDirect(enabled: Boolean) {
-        store.putString(KEY_PREFER_DIRECT, if (enabled) "1" else "0")
+    /**
+     * Enregistre le mode de transport. Le mode EXPLICITE fait désormais foi : la
+     * clé de l'ancienne case « Préférer le direct » est retirée (elle n'est plus
+     * qu'une source de migration).
+     */
+    fun setTransportMode(mode: TransportMode) {
+        store.putString(KEY_TRANSPORT, mode.name)
+        store.remove(KEY_PREFER_DIRECT)
+    }
+
+    /**
+     * Mode de transport enregistré, sinon converti depuis l'ANCIENNE case
+     * « Préférer le direct sur le réseau local » (installation antérieure au
+     * sélecteur) : cochée → [TransportMode.AUTO] (sonde puis relais), décochée →
+     * [TransportMode.PROXY] (relais seulement). Un mode explicitement choisi
+     * fait toujours foi.
+     */
+    private fun readTransportMode(): TransportMode {
+        val raw = store.getString(KEY_TRANSPORT)
+        if (!raw.isNullOrBlank()) return TransportMode.fromKey(raw)
+        return if (store.getString(KEY_PREFER_DIRECT) == "0") {
+            TransportMode.PROXY
+        } else {
+            TransportMode.DEFAULT
+        }
     }
 
     /**
@@ -147,7 +190,18 @@ class AppPrefs(private val store: KeyValueStore) {
         const val KEY_PRESET_ID = "preset_id"
         const val KEY_LAST_TAB = "last_tab"
         const val KEY_LAST_DRAW_URL = "last_draw_url"
+
+        /**
+         * ANCIEN doublon « Adresse de mon ComfyUI sur le réseau local » (section
+         * Dessin) : plus lu que pour la migration vers [KEY_COMFY_URL]
+         * (voir [readComfyUrl]).
+         */
         const val KEY_DRAW_DIRECT_URL = "draw_direct_url"
+
+        /**
+         * ANCIENNE case « Préférer le direct sur le réseau local » : plus lue que
+         * pour la migration vers [KEY_TRANSPORT] (voir [readTransportMode]).
+         */
         const val KEY_PREFER_DIRECT = "draw_prefer_direct"
         const val KEY_DIRECT_KO_UNTIL = "draw_direct_ko_until"
     }

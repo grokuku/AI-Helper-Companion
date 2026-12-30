@@ -127,8 +127,12 @@ data class DrawCanvasState(
     val tool: DrawTool = DrawTool.PEN,
     val color: Int = DrawCanvas.DEFAULT_COLOR,
     val brush: Float = DrawCanvas.DEFAULT_BRUSH,
-    /** Vrai = le PNG envoyé garde un fond TRANSPARENT (l'alpha = le MASK de la node). */
-    val transparent: Boolean = true,
+    /**
+     * Vrai = le PNG envoyé garde un fond TRANSPARENT (l'alpha = le MASK de la
+     * node). Faux (défaut) = fond PLEIN [DrawCanvas.DEFAULT_PAPER_COLOR] :
+     * l'export a alors un alpha opaque (le damier n'est qu'un affichage).
+     */
+    val transparent: Boolean = false,
     // ── vue ────────────────────────────────────────────────────────────────
     val inputMode: DrawInputMode = DrawInputMode.DRAW,
     val zoom: Float = 1f,
@@ -164,6 +168,37 @@ data class DrawCanvasState(
 object DrawCanvas {
     /** Encre par défaut (#111111, comme la page du pack). */
     const val DEFAULT_COLOR: Int = 0xFF111111.toInt()
+
+    /**
+     * Fond PLEIN par défaut du canvas (et du PNG envoyé) : brun pastel clair
+     * #E6D5BC — lisible sous une encre sombre, et pas du blanc (qui se confond
+     * avec un fond transparent à l'écran).
+     */
+    const val DEFAULT_PAPER_COLOR: Int = 0xFFE6D5BC.toInt()
+
+    /**
+     * Damier de TRANSPARENCE (affichage seulement, jamais exporté) : carreaux
+     * gris/blanc façon Photoshop.
+     */
+    const val CHECKER_LIGHT: Int = 0xFFFFFFFF.toInt()
+    const val CHECKER_DARK: Int = 0xFFCFCFCF.toInt()
+
+    /** Nombre de carreaux sur le plus petit côté du canvas. */
+    const val CHECKER_CELLS_PER_SIDE: Int = 32
+
+    /** Côté minimal d'un carreau (px) : reste visible sur un petit canvas. */
+    const val MIN_CHECKER_CELL: Int = 6
+
+    /**
+     * Côté d'un carreau du damier de transparence (px dans le repère du canvas) :
+     * le plus petit côté divisé par [CHECKER_CELLS_PER_SIDE], borné par
+     * [MIN_CHECKER_CELL]. Fonction PURE (testée en JVM).
+     */
+    fun checkerCell(width: Int, height: Int): Int {
+        val side = minOf(width, height)
+        if (side <= 0) return MIN_CHECKER_CELL
+        return (side / CHECKER_CELLS_PER_SIDE).coerceAtLeast(MIN_CHECKER_CELL)
+    }
 
     /** Épaisseur par défaut : 0,8 % de la largeur (≈ 8 px sur 1024). */
     const val DEFAULT_BRUSH: Float = 0.008f

@@ -1,6 +1,7 @@
 package com.aih.companion.feature.draw
 
 import com.aih.companion.core.net.Http
+import com.aih.companion.core.prefs.TransportMode
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -14,7 +15,7 @@ sealed class DirectBaseResult {
     /** Adresse exploitable, normalisée (`http(s)://hôte[:port][/chemin]`, sans `/` final). */
     data class Ok(val baseUrl: String) : DirectBaseResult()
 
-    /** Champ vide : aucune tentative directe, l'app reste sur le relais. */
+    /** Champ vide : aucune tentative directe (relais en AUTO, erreur en DIRECT). */
     object Blank : DirectBaseResult()
 
     /** Adresse refusée : [message] dit pourquoi (affiché sous le champ). */
@@ -22,41 +23,66 @@ sealed class DirectBaseResult {
 }
 
 /**
- * Décision de résolution du lien de dessin : quel mode, quelle page charger, et
- * le message discret éventuel (bascule).
+ * Décision de résolution du lien de dessin : quel mode, quelle cible, et le
+ * message discret éventuel (bascule).
  *
- * [url] est TOUJOURS une page de dessin (`/aih/draw/<jeton>` ou
- * `/api/comfy/draw/<jeton>`) : la sonde ne peut jamais désigner la page.
+ * [url] est TOUJOURS une cible de dessin (`/aih/draw/<jeton>` ou
+ * `/api/comfy/draw/<jeton>`) : la sonde ne peut jamais désigner la cible.
  */
 data class DrawResolution(
     val mode: DrawMode,
     val url: String,
-    /** Page DIRECTE connue pour ce jeton (repli symétrique), sinon `null`. */
+    /** Cible DIRECTE connue pour ce jeton (repli symétrique), sinon `null`. */
     val directUrl: String? = null,
     /** Message discret à afficher pendant le chargement, sinon `null`. */
     val notice: String? = null,
+    /**
+     * Vrai en mode « Direct ComfyUI » : AUCUNE bascule vers le relais AI-Helper,
+     * même si le pack ne répond pas au chargement.
+     */
+    val directOnly: Boolean = false,
+    /**
+     * Message d'erreur FRANC quand aucune cible n'est ouvrable (mode « Direct
+     * ComfyUI » sans adresse, adresse refusée, pack injoignable) : l'écran reste
+     * sur la saisie du lien avec ce message. `null` = une cible est ouvrable.
+     */
+    val error: String? = null,
 )
 
 /**
  * Résolution du mode de connexion de l'onglet Dessin (PUR, testable en JVM).
  *
+ * Le CHEMIN est décidé par le seul réglage « Transport » ([TransportMode]) :
+ *
+ *  - [TransportMode.PROXY] : relais seulement — aucune sonde, le pack n'est
+ *    jamais contacté ;
+ *  - [TransportMode.AUTO] : sonde puis repli sur le relais AI-Helper ;
+ *  - [TransportMode.DIRECT] : direct seulement — aucun repli, erreur franche.
+ *
  * Parcours :
  *
- *  1. lien du QR déjà DIRECT (`/aih/draw/<jeton>`) → on l'ouvre tel quel ;
- *  2. réglage « Préférer le direct » désactivé → relais (QR) ;
- *  3. direct connu KO sur ce réseau (moins de [DIRECT_KO_TTL_MS]) → relais ;
- *  4. adresse du pack saisie dans les Réglages vide ou invalide → relais ;
+ *  1. lien du QR déjà DIRECT (`/aih/draw/<jeton>`) → on le garde tel quel ;
+ *  2. `PROXY` → relais (QR) et on s'arrête là ;
+ *  3. direct connu KO sur ce réseau (moins de [DIRECT_KO_TTL_MS]), en `AUTO`
+ *     seulement → relais ;
+ *  4. adresse du pack saisie dans les Réglages vide ou invalide :
+ *      - `AUTO` → relais (avec message s'il y a lieu) ;
+ *      - `DIRECT` → erreur FRANCHE (aucune cible ouvrable) ;
  *  5. sonde `GET {base}/aih/draw-session/<jeton>` (route NEUTRE, sans effet de
  *     bord : elle ne fait PAS passer la session en « connected », donc le QR de
  *     la node reste affiché) avec un délai court ([PROBE_TIMEOUT_MS]) :
  *      - **200** → l'app est sur le même réseau que le pack → mode DIRECT sur
  *        `{base}/aih/draw/<jeton>?l=fr` ;
- *      - sinon (404, 5xx, portail, timeout, réseau coupé) → mode RELAY sur
- *        l'URL du QR (relais AI-Helper / tunnel).
+ *      - sinon (404, 5xx, portail, timeout, réseau coupé) :
+ *          * `AUTO` → mode RELAY sur l'URL du QR (relais AI-Helper / tunnel) ;
+ *          * `DIRECT` → erreur FRANCHE nommant l'adresse testée (jamais le
+ *            relais : c'est lui qui répondait 403 host_forbidden en masquant
+ *            l'échec du pack).
  *
  * Budget TOTAL borné à [BUDGET_MS] : l'adresse vient des préférences (aucun
  * appel réseau), donc seule la sonde consomme du temps ; elle est plafonnée au
- * temps restant, et abandonnée si le budget est déjà presque épuisé.
+ * temps restant, et abandonnée si le budget est déjà presque épuisé (sauf en
+ * `DIRECT`, où il n'y a rien d'autre à attendre : on sonde quand même).
  *
  * INTERDIT : sonder `GET {base}/aih/draw/<jeton>` — cette page appelle
  * `mark_connected()` côté pack et ferait disparaître le QR de la node.
@@ -149,7 +175,7 @@ object DrawResolver {
      *
      * @param link lien validé (URL normalisée + jeton + relais ou direct).
      * @param directBase adresse du pack saisie dans les Réglages (peut être vide).
-     * @param preferDirect réglage « Préférer le direct sur le réseau local ».
+     * @param transportMode réglage « Transport » — SEUL sélecteur du chemin.
      * @param directKoUntil échéance (ms) du « direct KO sur ce réseau » (0 = aucun).
      * @param now horloge (injectée pour les tests).
      * @param probe sonde réseau : `(url, timeoutMs) -> code HTTP`, ou `null` si
@@ -158,46 +184,91 @@ object DrawResolver {
     fun resolve(
         link: DrawLinkResult.Valid,
         directBase: String?,
-        preferDirect: Boolean = true,
+        transportMode: TransportMode = TransportMode.AUTO,
         directKoUntil: Long = 0L,
         now: () -> Long = { System.currentTimeMillis() },
         probe: (url: String, timeoutMs: Long) -> Int? = { _, _ -> null },
     ): DrawResolution {
+        val directOnly = transportMode == TransportMode.DIRECT
+
         // Le QR pointe DÉJÀ sur le pack : rien à résoudre ni à sonder.
         if (!link.relayed) {
-            return DrawResolution(DrawMode.DIRECT, link.url, directUrl = link.url)
+            return DrawResolution(
+                mode = DrawMode.DIRECT,
+                url = link.url,
+                directUrl = link.url,
+                directOnly = directOnly,
+            )
         }
+
         val relay = DrawResolution(DrawMode.RELAY, link.url)
-        if (!preferDirect) return relay
+
+        // PROXY : relais seulement — le pack n'est jamais contacté.
+        if (transportMode == TransportMode.PROXY) return relay
+
+        /** Erreur franche du mode « Direct ComfyUI » (aucune cible ouvrable). */
+        fun directError(message: String, page: String? = null) = DrawResolution(
+            mode = DrawMode.DIRECT,
+            url = "",
+            directUrl = page,
+            directOnly = true,
+            error = message,
+        )
 
         val startedAt = now()
-        if (startedAt < directKoUntil) return relay.copy(notice = DrawNotice.DIRECT_KO)
+        // « Direct KO sur ce réseau » n'épargne l'attente qu'en AUTO (où le
+        // relais prend le relais). En DIRECT, on re-sonde : il n'y a pas de repli.
+        if (!directOnly && startedAt < directKoUntil) return relay.copy(notice = DrawNotice.DIRECT_KO)
 
         val base = when (val parsed = parseBase(directBase)) {
-            is DirectBaseResult.Blank -> return relay
-            is DirectBaseResult.Invalid -> return relay.copy(notice = DrawNotice.BAD_BASE)
+            is DirectBaseResult.Blank -> return if (directOnly) {
+                directError(DrawNotice.DIRECT_NEEDS_BASE)
+            } else {
+                relay
+            }
+            is DirectBaseResult.Invalid -> return if (directOnly) {
+                directError("${parsed.message} Le mode « Direct ComfyUI » ne bascule pas sur le relais AI-Helper.")
+            } else {
+                relay.copy(notice = DrawNotice.BAD_BASE)
+            }
             is DirectBaseResult.Ok -> parsed.baseUrl
         }
 
         val page = directPageUrl(base, link.token, DrawLink.languageOf(link.url))
-            ?: return relay.copy(notice = DrawNotice.BAD_BASE)
+            ?: return if (directOnly) {
+                directError(DrawNotice.directUnreachable(base))
+            } else {
+                relay.copy(notice = DrawNotice.BAD_BASE)
+            }
         val target = sessionProbeUrl(base, link.token)
-            ?: return DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.BAD_BASE)
+            ?: return if (directOnly) {
+                directError(DrawNotice.directUnreachable(base), page)
+            } else {
+                DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.BAD_BASE)
+            }
 
         val remaining = BUDGET_MS - (now() - startedAt)
-        if (remaining < MIN_PROBE_MS) {
+        if (!directOnly && remaining < MIN_PROBE_MS) {
             // Budget trop entamé pour une sonde utile : on n'ajoute pas 1,2 s
             // d'attente devant l'écran, le relais répond tout de suite.
-            return DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.DIRECT_FAILED)
+            return DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.directFailed(base))
         }
 
-        val code = probe(target, minOf(PROBE_TIMEOUT_MS, remaining))
-        return if (code == HTTP_OK) {
-            DrawResolution(DrawMode.DIRECT, page, directUrl = page)
-        } else {
-            // Le pack n'a pas répondu : le relais reste la voie sûre, mais on
-            // garde l'URL directe pour le repli symétrique (relais 502/504).
-            DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.DIRECT_FAILED)
+        val timeoutMs = if (directOnly) PROBE_TIMEOUT_MS else minOf(PROBE_TIMEOUT_MS, remaining)
+        val code = probe(target, timeoutMs)
+        return when {
+            code == HTTP_OK -> DrawResolution(
+                mode = DrawMode.DIRECT,
+                url = page,
+                directUrl = page,
+                directOnly = directOnly,
+            )
+            // Mode « Direct ComfyUI » : le pack n'a pas répondu → erreur FRANCHE
+            // nommant l'adresse testée. Jamais de repli sur le relais AI-Helper.
+            directOnly -> directError(DrawNotice.directUnreachable(base), page)
+            // AUTO : le relais reste la voie sûre, et on garde l'URL directe pour
+            // le repli symétrique (relais 502/504).
+            else -> DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.directFailed(base))
         }
     }
 }

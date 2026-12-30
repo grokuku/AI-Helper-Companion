@@ -36,6 +36,34 @@ object DrawNotice {
     const val DIRECT_FAILED =
         "Le pack ComfyUI n'a pas répondu en direct : passage par le relais AI-Helper."
 
+    /**
+     * Sonde du pack en échec, avec l'ADRESSE testée : l'utilisateur doit savoir
+     * quelle adresse a été tentée (faute de frappe, port, VPN coupé…).
+     */
+    fun directFailed(base: String?): String {
+        val clean = base?.trim().orEmpty()
+        if (clean.isEmpty()) return DIRECT_FAILED
+        return "Le pack ComfyUI n'a pas répondu à l'adresse $clean " +
+            "(adresse injoignable ou délai dépassé) : passage par le relais AI-Helper."
+    }
+
+    /**
+     * Mode « Direct ComfyUI » (direct SEULEMENT) : le pack n'a pas répondu à
+     * [base]. Aucun repli n'est possible — l'utilisateur voit l'adresse testée.
+     */
+    fun directUnreachable(base: String?): String {
+        val clean = base?.trim().orEmpty()
+        val where = if (clean.isEmpty()) "l'adresse saisie dans les Réglages" else clean
+        return "Le pack ComfyUI est injoignable à l'adresse $where (aucune réponse ou délai dépassé). " +
+            "Le mode « Direct ComfyUI » ne bascule pas sur le relais AI-Helper : " +
+            "vérifie l'adresse du pack et que le téléphone est sur le même réseau."
+    }
+
+    /** Mode « Direct ComfyUI » sans adresse de pack : rien à tenter, aucun repli. */
+    const val DIRECT_NEEDS_BASE =
+        "Le mode « Direct ComfyUI » exige l'adresse du pack : renseigne-la dans les Réglages " +
+        "(section « Dessin »), ou choisis « Auto » / « Proxy AI-Helper »."
+
     /** Direct déjà connu KO sur ce réseau (mémorisé 5 min) → relais d'emblée. */
     const val DIRECT_KO =
         "Connexion directe au pack indisponible à l'instant : passage par le relais AI-Helper."
@@ -251,6 +279,11 @@ data class DrawState(
     val switched: Boolean = false,
     /** Message discret de bascule (affiché pendant le chargement). */
     val notice: String? = null,
+    /**
+     * Vrai en mode « Direct ComfyUI » (direct SEULEMENT) : AUCUNE bascule vers le
+     * relais AI-Helper, même si le pack ne répond pas — l'erreur est franche.
+     */
+    val directOnly: Boolean = false,
 ) {
     /** L'écran de dessin NATIF (canvas Compose) n'est monté que là. */
     val canvasVisible: Boolean
@@ -280,10 +313,16 @@ sealed class DrawEvent {
     /**
      * Ouverture d'un lien (QR scanné ou collé).
      *
-     * @param resolve vrai pour RÉSOUDRE avant d'ouvrir la WebView (sonde du
-     *   pack local → direct ou relais) : l'écran passe alors par [DrawStatus.RESOLVING].
+     * @param resolve vrai pour RÉSOUDRE avant d'ouvrir la session (sonde du pack
+     *   local → direct ou relais) : l'écran passe alors par [DrawStatus.RESOLVING].
+     * @param directOnly vrai en mode « Direct ComfyUI » : le relais AI-Helper
+     *   n'est jamais une cible de repli.
      */
-    data class Open(val raw: String, val resolve: Boolean = false) : DrawEvent()
+    data class Open(
+        val raw: String,
+        val resolve: Boolean = false,
+        val directOnly: Boolean = false,
+    ) : DrawEvent()
 
     /**
      * Résolution terminée : on ouvre la WebView sur l'URL choisie.
@@ -335,9 +374,14 @@ sealed class DrawEvent {
 /**
  * Bascule automatique UNIQUE vers le relais quand le DIRECT échoue au chargement
  * (erreur réseau, TLS refusé ou chien de garde). `null` si elle n'est pas
- * possible (mode relais, pas de lien de relais, ou bascule déjà consommée).
+ * possible (mode relais, pas de lien de relais, bascule déjà consommée, ou
+ * surtout : mode « Direct ComfyUI » où le repli est INTERDIT).
  */
 private fun fallbackToRelay(state: DrawState): DrawState? {
+    // Mode « Direct ComfyUI » : direct seulement — on ne retombe JAMAIS sur le
+    // relais AI-Helper (c'est lui qui répondait 403 host_forbidden sur une URL
+    // privée, masquant l'échec du pack).
+    if (state.directOnly) return null
     if (state.mode != DrawMode.DIRECT || state.switched) return null
     val relay = state.relayUrl ?: return null
     return state.copy(
@@ -400,6 +444,7 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
                 switched = false,
                 notice = null,
                 message = null,
+                directOnly = event.directOnly,
                 pasted = "",
             )
         }
@@ -412,11 +457,23 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
         state.status != DrawStatus.RESOLVING -> state
         // Résolution périmée (un autre lien a été ouvert entre-temps).
         event.token != null && event.token != state.token -> state
+        // Résolution sans cible ouvrable (mode « Direct ComfyUI » sans adresse,
+        // adresse refusée ou pack injoignable) : erreur FRANCHE, aucun repli.
+        event.resolution.error != null -> state.copy(
+            status = DrawStatus.ERROR,
+            url = null,
+            mode = event.resolution.mode,
+            directUrl = event.resolution.directUrl ?: state.directUrl,
+            directOnly = event.resolution.directOnly,
+            notice = event.resolution.notice ?: state.notice,
+            message = event.resolution.error,
+        )
         else -> state.copy(
             status = DrawStatus.LOADING,
             url = event.resolution.url,
             mode = event.resolution.mode,
             directUrl = event.resolution.directUrl ?: state.directUrl,
+            directOnly = event.resolution.directOnly,
             notice = event.resolution.notice,
             message = null,
         )
@@ -489,6 +546,7 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
         directUrl = null,
         switched = false,
         notice = null,
+        directOnly = false,
     )
 
     // Réessayer recharge le MÊME lien : la bascule automatique déjà consommée

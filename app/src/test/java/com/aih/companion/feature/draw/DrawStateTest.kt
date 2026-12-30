@@ -3,6 +3,7 @@ package com.aih.companion.feature.draw
 import com.aih.companion.core.prefs.AppPrefs
 import com.aih.companion.core.prefs.InMemoryKeyValueStore
 import com.aih.companion.core.prefs.KeyValueStore
+import com.aih.companion.core.prefs.TransportMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -390,13 +391,13 @@ class DrawStateTest {
     // ── ViewModel : préférences ────────────────────────────────────────────
 
     /**
-     * View model SANS résolution : la préférence « direct sur le réseau local »
-     * est coupée, l'ouverture d'un lien va donc droit au relais (le parcours
-     * avec sonde est couvert par [DrawResolveFlowTest]).
+     * View model SANS résolution : le mode de transport est « Proxy AI-Helper »
+     * (relais seulement), l'ouverture d'un lien va donc droit au relais (le
+     * parcours avec sonde est couvert par [DrawResolveFlowTest]).
      */
     private fun vm(store: KeyValueStore): DrawViewModel {
         val prefs = AppPrefs(store)
-        prefs.setPreferDirect(false)
+        prefs.setTransportMode(TransportMode.PROXY)
         return DrawViewModel(prefs)
     }
 

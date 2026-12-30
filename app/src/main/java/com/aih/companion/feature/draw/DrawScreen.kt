@@ -255,8 +255,10 @@ private fun DrawLinkEntry(
             )
         }
 
-        // Échec d'ouverture d'un lien pourtant valide : réessayer / quitter.
-        if (state.status == DrawStatus.ERROR && state.url != null) {
+        // Échec d'ouverture (lien pourtant valide) OU résolution sans cible
+        // ouvrable (mode « Direct ComfyUI » : adresse manquante/invalide ou pack
+        // injoignable) : réessayer / quitter.
+        if (state.status == DrawStatus.ERROR && (state.url != null || state.relayUrl != null)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,

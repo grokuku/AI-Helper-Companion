@@ -3,6 +3,7 @@ package com.aih.companion.feature.draw
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aih.companion.core.prefs.AppPrefs
+import com.aih.companion.core.prefs.TransportMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,16 +46,23 @@ class DrawViewModel(
     /**
      * Ouvre un lien (issu du scan du QR code ou du champ collé).
      *
-     * Le mode n'est PAS encore connu : si le réglage « Préférer le direct sur
-     * le réseau local » est actif et que le lien pointe sur le relais, l'écran
-     * passe par [DrawStatus.RESOLVING] et la sonde du pack démarre ICI — avant
-     * toute ouverture de la WebView (sinon le chien de garde de 30 s partirait
-     * pendant la sonde et déclencherait un faux timeout).
+     * Le mode n'est PAS encore connu : le réglage « Transport » décide seul.
+     *  - `PROXY` : relais seulement — aucune sonde, l'écran saute RESOLVING ;
+     *  - `AUTO` / `DIRECT` : l'écran passe par [DrawStatus.RESOLVING] et la
+     *    sonde du pack démarre ICI, avant tout chargement de session (sinon le
+     *    chien de garde de 30 s partirait pendant la sonde).
      */
     fun open(raw: String) {
         resolveJob?.cancel()
         resolveJob = null
-        dispatch(DrawEvent.Open(raw, resolve = prefs.getPreferDirect()))
+        val mode = prefs.getTransportMode()
+        dispatch(
+            DrawEvent.Open(
+                raw = raw,
+                resolve = mode != TransportMode.PROXY,
+                directOnly = mode == TransportMode.DIRECT,
+            )
+        )
         persistLastUrl()
         if (_state.value.resolving) startResolution()
     }
@@ -112,21 +120,34 @@ class DrawViewModel(
      * au lieu de rejouer le lien du relais : l'adresse du pack a très bien pu
      * être corrigée dans les Réglages pendant que l'erreur était affichée, et
      * rejouer le relais en boucle laisserait l'utilisateur sans direct.
+     *
+     * En mode « Direct ComfyUI », on re-sonde TOUJOURS (même sans adresse : elle
+     * vient peut-être d'être saisie) : le relais n'est jamais une cible de repli.
      */
     fun retry() {
         val state = _state.value
         val relayUrl = state.relayUrl
-        if (state.mode == DrawMode.RELAY && relayUrl != null &&
-            prefs.getPreferDirect() && prefs.getDrawDirectUrl().isNotBlank()
-        ) {
+        val mode = prefs.getTransportMode()
+        if (relayUrl != null && reResolve(state, mode)) {
             resolveJob?.cancel()
             resolveJob = null
-            dispatch(DrawEvent.Open(relayUrl, resolve = true))
+            dispatch(DrawEvent.Open(relayUrl, resolve = true, directOnly = mode == TransportMode.DIRECT))
             persistLastUrl()
             if (_state.value.resolving) startResolution()
             return
         }
         dispatch(DrawEvent.Retry)
+    }
+
+    /**
+     * Vrai quand « Réessayer » doit RE-SONDER le pack au lieu de recharger la
+     * cible courante : toujours en « Direct ComfyUI » (le relais n'est jamais une
+     * cible), et en « Auto » dès qu'on est sur le relais avec une adresse saisie.
+     */
+    private fun reResolve(state: DrawState, mode: TransportMode): Boolean = when (mode) {
+        TransportMode.DIRECT -> true
+        TransportMode.AUTO -> state.mode == DrawMode.RELAY && prefs.getComfyUrl().isNotBlank()
+        TransportMode.PROXY -> false
     }
 
     fun scanUnavailable() = dispatch(DrawEvent.ScanUnavailable)
@@ -138,8 +159,8 @@ class DrawViewModel(
         val relayUrl = state.relayUrl ?: return
         val token = state.token ?: return
         val link = DrawLinkResult.Valid(url = relayUrl, token = token, relayed = true)
-        val directBase = prefs.getDrawDirectUrl()
-        val preferDirect = prefs.getPreferDirect()
+        val directBase = prefs.getComfyUrl()
+        val transportMode = prefs.getTransportMode()
         val directKoUntil = prefs.getDirectKoUntil()
 
         resolveJob = viewModelScope.launch {
@@ -149,7 +170,7 @@ class DrawViewModel(
                 DrawResolver.resolve(
                     link = link,
                     directBase = directBase,
-                    preferDirect = preferDirect,
+                    transportMode = transportMode,
                     directKoUntil = directKoUntil,
                     now = now,
                     probe = { url, timeoutMs -> probe?.invoke(url, timeoutMs) },

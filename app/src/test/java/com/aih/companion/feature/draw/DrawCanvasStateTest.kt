@@ -31,7 +31,32 @@ class DrawCanvasStateTest {
         assertNull(state.outcome)
         assertEquals(DrawPanel.NONE, state.panel)
         assertEquals(DrawInputMode.DRAW, state.inputMode)
-        assertTrue("fond transparent par défaut", state.transparent)
+        assertFalse("fond PLEIN par défaut (pas transparent)", state.transparent)
+    }
+
+    @Test
+    fun le_fond_par_defaut_est_un_brun_pastel_clair_et_le_damier_est_affiche_seulement() {
+        // Fond par défaut : plein, brun pastel clair #E6D5BC (pas du blanc).
+        assertEquals(0xFFE6D5BC.toInt(), DrawCanvas.DEFAULT_PAPER_COLOR)
+        assertTrue(
+            "le brun pastel est plus sombre que le blanc (pas de confusion avec un fond transparent)",
+            (DrawCanvas.DEFAULT_PAPER_COLOR and 0x00FFFFFF) < 0x00FFFFFF,
+        )
+        // Damier de transparence : gris/blanc alternés, jamais exporté.
+        assertEquals(0xFFFFFFFF.toInt(), DrawCanvas.CHECKER_LIGHT)
+        assertTrue(DrawCanvas.CHECKER_DARK != DrawCanvas.CHECKER_LIGHT)
+        val red = (DrawCanvas.CHECKER_DARK ushr 16) and 0xFF
+        val green = (DrawCanvas.CHECKER_DARK ushr 8) and 0xFF
+        val blue = DrawCanvas.CHECKER_DARK and 0xFF
+        assertEquals("gris neutre", red, green)
+        assertEquals("gris neutre", green, blue)
+        assertTrue("un gris clair, ni blanc ni noir", red in 0x80..0xF0)
+
+        // Le carreau suit la taille du canvas (et reste visible sur un petit).
+        assertEquals(32, DrawCanvas.checkerCell(1024, 1024))
+        assertEquals(64, DrawCanvas.checkerCell(2048, 2048))
+        assertEquals(DrawCanvas.MIN_CHECKER_CELL, DrawCanvas.checkerCell(64, 64))
+        assertEquals(DrawCanvas.MIN_CHECKER_CELL, DrawCanvas.checkerCell(0, 0))
     }
 
     @Test

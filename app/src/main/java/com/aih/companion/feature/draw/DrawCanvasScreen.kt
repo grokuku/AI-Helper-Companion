@@ -239,7 +239,14 @@ fun DrawCanvasScreen(
                     val save = native.save()
                     native.translate(placement.offsetX, placement.offsetY)
                     native.scale(placement.scale, placement.scale)
-                    DrawCanvasRender.render(native, state, images, paper = true)
+                    // « Fond transparent » : le DAMIER occupe la place du papier et
+                    // reste visible là où le dessin est transparent (la gomme
+                    // n'efface que le calque d'encre). Sinon : fond PLEIN brun
+                    // pastel clair, identique à l'export PNG.
+                    if (state.transparent) {
+                        DrawCanvasRender.drawCheckerboard(native, state.width, state.height)
+                    }
+                    DrawCanvasRender.render(native, state, images, paper = !state.transparent)
                     native.restoreToCount(save)
                 }
             }
@@ -499,6 +506,15 @@ private fun DrawToolsPanel(
                 )
                 Switch(checked = state.transparent, onCheckedChange = onTransparent)
             }
+            Text(
+                text = if (state.transparent) {
+                    "Fond transparent : le damier n'est qu'un affichage, le PNG envoyé garde son alpha (masque)."
+                } else {
+                    "Fond plein (brun pastel clair) dans le PNG envoyé, comme à l'écran."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

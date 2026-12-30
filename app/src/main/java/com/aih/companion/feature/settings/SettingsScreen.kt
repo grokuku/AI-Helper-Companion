@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -38,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -60,15 +58,16 @@ import com.journeyapps.barcodescanner.ScanOptions
  * « Tester », bouton « Connecter par QR » (scan du QR d'appairage : URL + jeton
  * pré-remplis puis vérifiés par `GET /api/auth/me`) et compte connecté.
  *
- * Une section « Dessin » porte les réglages du mode DIRECT de l'onglet Dessin :
- * l'adresse du pack ComfyUI sur le réseau local (saisie par l'utilisateur, aucune
- * découverte LAN) et la case « Préférer le direct sur le réseau local ».
+ * Il n'y a qu'UN SEUL réglage d'adresse du pack ComfyUI dans toute l'app : le
+ * champ « URL ComfyUI directe » du bloc Serveur/Transport (mode ≠ Proxy). La
+ * section « Dessin » n'en est qu'un RAPPEL (lecture seule) : elle montre
+ * l'adresse réellement utilisée par l'onglet Dessin et la sonde qui sera faite.
  *
  * @param locked vrai quand l'accès n'est pas autorisé : onglets masqués, aucun
  *               retour possible (l'écran EST la garde d'entrée).
  * @param pair état de l'appairage par QR code.
- * @param onPreferDirectChange case « Préférer le direct » (enregistrée aussitôt).
- * @param onDrawDirectUrlChange adresse du pack ComfyUI local (enregistrée à la frappe).
+ * @param onTransportModeChange sélecteur « Transport » (enregistré aussitôt).
+ * @param onComfyUrlChange adresse du pack ComfyUI (enregistrée à la frappe).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,8 +83,8 @@ fun SettingsScreen(
     onPairCancelled: () -> Unit = {},
     onPairCameraDenied: () -> Unit = {},
     onPairScannerUnavailable: () -> Unit = {},
-    onPreferDirectChange: (Boolean) -> Unit = {},
-    onDrawDirectUrlChange: (String) -> Unit = {},
+    onTransportModeChange: (TransportMode) -> Unit = {},
+    onComfyUrlChange: (String) -> Unit = {},
 ) {
     var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
@@ -201,18 +200,41 @@ fun SettingsScreen(
                 TransportMode.values().forEach { candidate ->
                     FilterChip(
                         selected = mode == candidate,
-                        onClick = { mode = candidate },
+                        onClick = {
+                            mode = candidate
+                            // Enregistré AUSSITÔT : le mode pilote l'onglet Dessin
+                            // (sonde/direct/relais) sans bouton « Enregistrer ».
+                            onTransportModeChange(candidate)
+                        },
                         label = { Text(candidate.label) },
                     )
                 }
             }
+            Text(
+                text = when (mode) {
+                    TransportMode.PROXY ->
+                        "Proxy AI-Helper : tout passe par le serveur AI-Helper (le pack n'est jamais contacté)."
+                    TransportMode.AUTO ->
+                        "Auto : sonde le pack sur le réseau local, sinon passage par le relais AI-Helper."
+                    TransportMode.DIRECT ->
+                        "Direct ComfyUI : le pack seulement, aucun repli sur le relais (erreur si injoignable)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             if (mode != TransportMode.PROXY) {
                 OutlinedTextField(
                     value = comfyUrl,
-                    onValueChange = { comfyUrl = it },
+                    onValueChange = {
+                        comfyUrl = it
+                        // Enregistré à la frappe : c'est l'adresse que lit l'onglet
+                        // Dessin ET la sonde du mode direct — pas besoin d'appuyer
+                        // sur « Tester la connexion » pour qu'elle prenne effet.
+                        onComfyUrlChange(it)
+                    },
                     label = { Text("URL ComfyUI directe") },
-                    placeholder = { Text("http://192.168.1.100:8188") },
+                    placeholder = { Text("http://10.10.0.5:9001") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -228,10 +250,8 @@ fun SettingsScreen(
             )
 
             DrawDirectSettings(
-                preferDirect = settings.preferDirect,
-                drawDirectUrl = settings.drawDirectUrl,
-                onPreferDirectChange = onPreferDirectChange,
-                onDrawDirectUrlChange = onDrawDirectUrlChange,
+                transportMode = mode,
+                comfyUrl = settings.comfyUrl,
             )
 
             OutlinedButton(
@@ -278,65 +298,74 @@ fun SettingsScreen(
 }
 
 /**
- * Réglages du mode DIRECT de l'onglet Dessin.
+ * Rappel (LECTURE SEULE) de ce que fera l'onglet Dessin.
+ *
+ * L'adresse du pack est le SEUL réglage « URL ComfyUI directe » (bloc
+ * Serveur/Transport ci-dessus) : la section Dessin n'a pas de deuxième champ —
+ * elle montre l'adresse réellement utilisée et la sonde qui sera faite selon le
+ * mode de transport :
+ *
+ *  - « Proxy AI-Helper » : l'adresse n'est jamais utilisée (relais seulement) ;
+ *  - « Auto » : sonde `GET {adresse}/aih/draw-session/<jeton>` (≤ 1,2 s), repli sur
+ *    le relais si le pack ne répond pas ;
+ *  - « Direct ComfyUI » : le pack seulement — adresse injoignable = erreur
+ *    franche, JAMAIS de repli sur le relais.
  *
  * L'app ne fait AUCUNE découverte réseau : c'est l'utilisateur qui saisit
- * l'adresse de son pack ComfyUI sur son réseau local (ex. `http://192.168.1.20:8188`).
- * Au moment d'ouvrir un lien de dessin, l'app sonde
- * `GET {adresse}/aih/draw-session/<jeton>` (≤ 1,2 s) : 200 → direct, sinon relais.
- * Les deux réglages sont enregistrés AU FIL DE LA SAISIE (pas de bouton
- * « Enregistrer » à côté) et relus par l'onglet Dessin à chaque ouverture.
+ * l'adresse de son pack (ex. `http://10.10.0.5:9001`).
  */
 @Composable
 private fun DrawDirectSettings(
-    preferDirect: Boolean,
-    drawDirectUrl: String,
-    onPreferDirectChange: (Boolean) -> Unit,
-    onDrawDirectUrlChange: (String) -> Unit,
+    transportMode: TransportMode,
+    comfyUrl: String,
 ) {
-    // État local : l'adresse est gardée TELLE QUE saisie (la normalisation est
-    // faite à la résolution) pour ne pas effacer un « / » en cours de frappe.
-    var url by remember(drawDirectUrl) { mutableStateOf(drawDirectUrl) }
-    val check = DrawResolver.parseBase(url)
+    val check = DrawResolver.parseBase(comfyUrl)
 
     Text("Dessin", style = MaterialTheme.typography.titleSmall)
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(
-            checked = preferDirect,
-            onCheckedChange = { onPreferDirectChange(it) },
-        )
-        Text(
-            text = "Préférer le direct sur le réseau local",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(start = 4.dp),
-        )
-    }
+    Text(
+        text = if (comfyUrl.isBlank()) {
+            "Adresse du pack ComfyUI : non renseignée (champ « URL ComfyUI directe » ci-dessus)."
+        } else {
+            "Adresse du pack ComfyUI : $comfyUrl"
+        },
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Text(
+        text = "Même réglage que « URL ComfyUI directe » ci-dessus : l'onglet Dessin lit cette adresse.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
-    OutlinedTextField(
-        value = url,
-        onValueChange = {
-            url = it
-            onDrawDirectUrlChange(it)
+    val hint = when (check) {
+        is DirectBaseResult.Invalid -> check.message
+        is DirectBaseResult.Blank -> when (transportMode) {
+            TransportMode.PROXY ->
+                "Mode « Proxy AI-Helper » : le dessin passe par le relais (adresse inutilisée)."
+            TransportMode.DIRECT ->
+                "Mode « Direct ComfyUI » : renseigne cette adresse, sinon le dessin s'arrête sur une erreur."
+            TransportMode.AUTO ->
+                "Mode « Auto » : aucune tentative directe, le dessin passe par le relais."
+        }
+        is DirectBaseResult.Ok -> when (transportMode) {
+            TransportMode.PROXY ->
+                "Mode « Proxy AI-Helper » : cette adresse n'est pas utilisée."
+            TransportMode.DIRECT ->
+                "Sonde : GET ${check.baseUrl}/aih/draw-session/<jeton> (≤ 1,2 s) — " +
+                    "injoignable ⇒ erreur, sans repli sur le relais."
+            TransportMode.AUTO ->
+                "Sonde : GET ${check.baseUrl}/aih/draw-session/<jeton> (≤ 1,2 s) — " +
+                    "échec ⇒ repli sur le relais AI-Helper."
+        }
+    }
+    Text(
+        text = hint,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (check is DirectBaseResult.Invalid) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
         },
-        label = { Text("Adresse de mon ComfyUI sur le réseau local") },
-        placeholder = { Text("http://192.168.1.20:8188") },
-        singleLine = true,
-        isError = check is DirectBaseResult.Invalid,
-        supportingText = {
-            val hint = when (check) {
-                is DirectBaseResult.Invalid -> check.message
-                is DirectBaseResult.Blank ->
-                    "Vide : l'app passe par le relais AI-Helper (ou le tunnel)."
-                is DirectBaseResult.Ok ->
-                    "Sonde : GET ${check.baseUrl}/aih/draw-session/<jeton> (≤ 1,2 s)."
-            }
-            Text(hint, style = MaterialTheme.typography.bodySmall)
-        },
-        modifier = Modifier.fillMaxWidth(),
     )
 }
 

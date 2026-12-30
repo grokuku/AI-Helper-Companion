@@ -16,11 +16,11 @@ class AppPrefsTest {
         assertEquals("", settings.baseUrl)
         assertEquals("", settings.apiKey)
         assertEquals("", settings.comfyUrl)
-        assertEquals(TransportMode.PROXY, settings.transportMode)
+        assertEquals(TransportMode.AUTO, settings.transportMode)
         assertEquals("", settings.presetId)
         assertEquals(AppPrefs.DEFAULT_TAB, settings.lastTab)
         assertFalse("configuration vide ⇒ non configuré", settings.configured)
-        assertFalse("mode PROXY ⇒ champ ComfyUI masqué", settings.showComfyUrl)
+        assertTrue("mode AUTO ⇒ champ ComfyUI visible", settings.showComfyUrl)
     }
 
     @Test
@@ -60,40 +60,85 @@ class AppPrefsTest {
     }
 
     @Test
-    fun transport_inconnu_retombe_sur_proxy() {
+    fun transport_inconnu_retombe_sur_le_mode_par_defaut() {
         val store = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_TRANSPORT to "N_IMPORTE_QUOI"))
-        assertEquals(TransportMode.PROXY, appPrefs(store).read().transportMode)
+        assertEquals(TransportMode.DEFAULT, appPrefs(store).read().transportMode)
+        assertEquals(TransportMode.AUTO, TransportMode.DEFAULT)
     }
 
-    // ── réglages du mode DIRECT de l'onglet Dessin ──────────────────────────
+    // ── réglages du dessin : UNE seule adresse de pack, UN seul mode ────────
 
     @Test
-    fun le_direct_du_dessin_est_prefere_par_defaut_et_sans_adresse() {
+    fun le_dessin_n_a_plus_d_adresse_a_lui() {
         val settings = appPrefs().read()
-        assertEquals("aucune adresse de pack saisie", "", settings.drawDirectUrl)
-        assertTrue("« Préférer le direct sur le réseau local » : défaut ON", settings.preferDirect)
-        assertEquals(0L, appPrefs().getDirectKoUntil())
+        assertEquals("l'adresse du pack est settings.comfyUrl", "", settings.comfyUrl)
+        assertEquals("aucun KO mémorisé", 0L, appPrefs().getDirectKoUntil())
     }
 
     @Test
-    fun adresse_du_pack_et_preference_du_direct_font_un_aller_retour() {
+    fun l_adresse_du_pack_est_gardee_telle_que_saisie() {
         val store = InMemoryKeyValueStore()
         val prefs = appPrefs(store)
-        prefs.setDrawDirectUrl("  http://192.168.1.20:8188  ")
-        prefs.setPreferDirect(false)
-        assertEquals("http://192.168.1.20:8188", prefs.getDrawDirectUrl())
-        assertEquals("l'adresse est gardée TELLE QUE saisie", "http://192.168.1.20:8188", store.getString(AppPrefs.KEY_DRAW_DIRECT_URL))
-        assertFalse(prefs.getPreferDirect())
+        prefs.setComfyUrl("  http://10.10.0.5:9001  ")
+        assertEquals("http://10.10.0.5:9001", prefs.getComfyUrl())
+        assertEquals("http://10.10.0.5:9001", store.getString(AppPrefs.KEY_COMFY_URL))
+        assertEquals("http://10.10.0.5:9001", prefs.read().comfyUrl)
 
-        // Effacer l'adresse retire la clé (retour au relais).
-        prefs.setDrawDirectUrl("   ")
-        assertEquals("", prefs.getDrawDirectUrl())
-        assertTrue(prefs.read().drawDirectUrl.isEmpty())
+        // Effacer l'adresse retire la clé (aucune tentative directe).
+        prefs.setComfyUrl("   ")
+        assertEquals("", prefs.getComfyUrl())
+        assertTrue(prefs.read().comfyUrl.isEmpty())
+    }
 
-        // Le snapshot complet porte les deux réglages.
-        prefs.write(AppSettings(drawDirectUrl = "http://10.0.0.5:8188", preferDirect = true))
-        assertEquals("http://10.0.0.5:8188", prefs.read().drawDirectUrl)
-        assertTrue(prefs.read().preferDirect)
+    @Test
+    fun l_ancienne_adresse_de_la_section_dessin_est_reprise_a_la_migration() {
+        // Installation antérieure : l'adresse était dans KEY_DRAW_DIRECT_URL et le
+        // bloc Serveur/Transport n'en avait pas. Au premier read(), elle devient
+        // l'UNIQUE adresse du pack (et la clé ancienne disparaît).
+        val store = InMemoryKeyValueStore(
+            mapOf(AppPrefs.KEY_DRAW_DIRECT_URL to " http://10.10.0.5:9001/ ")
+        )
+        val prefs = appPrefs(store)
+        assertEquals("http://10.10.0.5:9001", prefs.read().comfyUrl)
+        assertEquals("http://10.10.0.5:9001", store.getString(AppPrefs.KEY_COMFY_URL))
+        assertFalse(
+            "migration unique : la clé ancienne est retirée",
+            store.snapshot().containsKey(AppPrefs.KEY_DRAW_DIRECT_URL),
+        )
+
+        // La nouvelle adresse, si elle est renseignée, fait TOUJOURS foi.
+        val both = InMemoryKeyValueStore(
+            mapOf(
+                AppPrefs.KEY_COMFY_URL to "http://10.10.0.7:9001",
+                AppPrefs.KEY_DRAW_DIRECT_URL to "http://10.10.0.5:9001",
+            )
+        )
+        assertEquals("http://10.10.0.7:9001", appPrefs(both).read().comfyUrl)
+    }
+
+    @Test
+    fun l_ancienne_case_preferer_le_direct_devient_un_mode_de_transport() {
+        // Cochée (ou absente) → AUTO (sonde puis relais), décochée → PROXY.
+        val on = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_PREFER_DIRECT to "1"))
+        assertEquals(TransportMode.AUTO, appPrefs(on).read().transportMode)
+
+        val off = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_PREFER_DIRECT to "0"))
+        assertEquals(TransportMode.PROXY, appPrefs(off).read().transportMode)
+
+        // Un mode explicitement choisi fait toujours foi sur l'ancienne case.
+        val explicit = InMemoryKeyValueStore(
+            mapOf(
+                AppPrefs.KEY_TRANSPORT to TransportMode.DIRECT.name,
+                AppPrefs.KEY_PREFER_DIRECT to "0",
+            )
+        )
+        assertEquals(TransportMode.DIRECT, appPrefs(explicit).read().transportMode)
+
+        // Enregistrer un mode retire l'ancienne clé (plus qu'une source de migration).
+        val store = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_PREFER_DIRECT to "0"))
+        appPrefs(store).setTransportMode(TransportMode.DIRECT)
+        assertEquals("DIRECT", store.getString(AppPrefs.KEY_TRANSPORT))
+        assertFalse(store.snapshot().containsKey(AppPrefs.KEY_PREFER_DIRECT))
     }
 
     @Test
@@ -106,12 +151,10 @@ class AppPrefsTest {
         assertEquals(0L, prefs.getDirectKoUntil())
         assertFalse("échéance nulle ⇒ clé retirée", store.snapshot().containsKey(AppPrefs.KEY_DIRECT_KO_UNTIL))
 
-        prefs.setDrawDirectUrl("http://192.168.1.20:8188")
-        prefs.setPreferDirect(false)
+        prefs.setComfyUrl("http://192.168.1.20:8188")
         prefs.setDirectKoUntil(42L)
         prefs.clear()
-        assertEquals("", prefs.getDrawDirectUrl())
-        assertTrue("défaut ON après effacement", prefs.getPreferDirect())
+        assertEquals("", prefs.getComfyUrl())
         assertEquals(0L, prefs.getDirectKoUntil())
     }
 

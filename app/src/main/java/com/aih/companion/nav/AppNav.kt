@@ -113,8 +113,8 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
             onPairCancelled = { appVm.onPairCancelled() },
             onPairCameraDenied = { appVm.onPairCameraDenied() },
             onPairScannerUnavailable = { appVm.onPairScannerUnavailable() },
-            onPreferDirectChange = { enabled -> appVm.setPreferDirect(enabled) },
-            onDrawDirectUrlChange = { url -> appVm.setDrawDirectUrl(url) },
+            onTransportModeChange = { mode -> appVm.setTransportMode(mode) },
+            onComfyUrlChange = { url -> appVm.setComfyUrl(url) },
         )
         return
     }

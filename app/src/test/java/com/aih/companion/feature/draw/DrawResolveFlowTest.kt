@@ -2,6 +2,7 @@ package com.aih.companion.feature.draw
 
 import com.aih.companion.core.prefs.AppPrefs
 import com.aih.companion.core.prefs.InMemoryKeyValueStore
+import com.aih.companion.core.prefs.TransportMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -248,19 +249,18 @@ class DrawResolveFlowTest {
     // ── ViewModel : sonde + préférences ────────────────────────────────────
 
     private fun storeWith(
-        preferDirect: Boolean = true,
-        directUrl: String = packBase,
-        now: Long = 1_000_000L,
+        transportMode: TransportMode = TransportMode.AUTO,
+        comfyUrl: String = packBase,
     ): Pair<AppPrefs, InMemoryKeyValueStore> {
         val store = InMemoryKeyValueStore()
         val prefs = AppPrefs(store)
-        prefs.setPreferDirect(preferDirect)
-        prefs.setDrawDirectUrl(directUrl)
+        prefs.setTransportMode(transportMode)
+        prefs.setComfyUrl(comfyUrl)
         return prefs to store
     }
 
     @Test
-    fun le_viewmodel_sonde_le_pack_puis_ouvre_la_page_directe() {
+    fun le_viewmodel_sonde_le_pack_puis_ouvre_la_cible_directe() {
         val (prefs, _) = storeWith()
         var probed: String? = null
         var timeout: Long = 0
@@ -302,18 +302,18 @@ class DrawResolveFlowTest {
         assertEquals(DrawStatus.LOADING, vm.state.value.status)
         assertEquals(DrawMode.RELAY, vm.state.value.mode)
         assertEquals(relayLink, vm.state.value.url)
-        assertEquals(DrawNotice.DIRECT_FAILED, vm.state.value.notice)
+        assertEquals(DrawNotice.directFailed(packBase), vm.state.value.notice)
     }
 
     @Test
-    fun sans_adresse_ou_sans_preference_le_viewmodel_ne_sonde_pas() {
+    fun sans_adresse_ou_en_mode_proxy_le_viewmodel_ne_sonde_pas() {
         var calls = 0
         val probe: (String, Long) -> Int? = { _, _ ->
             calls++
             200
         }
 
-        val (noAddress, _) = storeWith(directUrl = "")
+        val (noAddress, _) = storeWith(comfyUrl = "")
         val vm1 = DrawViewModel(noAddress, probe, mainDispatcher) { 1_000_000L }
         vm1.open(relayLink)
         scheduler.advanceUntilIdle()
@@ -322,12 +322,111 @@ class DrawResolveFlowTest {
         assertEquals(relayLink, vm1.state.value.url)
         assertNull(vm1.state.value.notice)
 
-        val (off, _) = storeWith(preferDirect = false)
-        val vm2 = DrawViewModel(off, probe, mainDispatcher) { 1_000_000L }
+        val (proxy, _) = storeWith(transportMode = TransportMode.PROXY)
+        val vm2 = DrawViewModel(proxy, probe, mainDispatcher) { 1_000_000L }
         vm2.open(relayLink)
         scheduler.advanceUntilIdle()
+        assertEquals("le mode Proxy ne sonde jamais", 0, calls)
         assertEquals(DrawMode.RELAY, vm2.state.value.mode)
+        assertEquals(relayLink, vm2.state.value.url)
+    }
+
+    // ── mode « Direct ComfyUI » : direct seulement, jamais le relais ────────
+
+    @Test
+    fun le_mode_direct_ouvre_le_pack_quand_la_sonde_repond() {
+        val (prefs, _) = storeWith(transportMode = TransportMode.DIRECT)
+        val vm = DrawViewModel(prefs, { _, _ -> 200 }, mainDispatcher) { 1_000_000L }
+        vm.open(relayLink)
+        assertEquals(DrawStatus.RESOLVING, vm.state.value.status)
+        scheduler.advanceUntilIdle()
+
+        assertEquals(DrawMode.DIRECT, vm.state.value.mode)
+        assertEquals(directPage, vm.state.value.url)
+        assertTrue("direct seulement : aucun repli armé", vm.state.value.directOnly)
+        assertNull(vm.state.value.message)
+        assertNull(vm.state.value.notice)
+    }
+
+    @Test
+    fun le_mode_direct_avec_un_pack_injoignable_reste_en_direct_et_le_dit() {
+        val (prefs, _) = storeWith(transportMode = TransportMode.DIRECT)
+        val vm = DrawViewModel(prefs, { _, _ -> null }, mainDispatcher) { 1_000_000L }
+        vm.open(relayLink)
+        scheduler.advanceUntilIdle()
+
+        val state = vm.state.value
+        assertEquals("jamais de repli sur le relais", DrawStatus.ERROR, state.status)
+        assertEquals(DrawMode.DIRECT, state.mode)
+        assertNull("aucune cible ouvrable : surtout pas le relais", state.url)
+        assertTrue("direct seulement", state.directOnly)
+        assertTrue(
+            "l'erreur nomme l'adresse testée : ${state.message}",
+            state.message.orEmpty().contains(packBase),
+        )
+        assertTrue(state.message.orEmpty().contains("injoignable"))
+        assertNull("aucun message discret de bascule", state.notice)
+        assertEquals("le lien du QR reste en réserve pour « Réessayer »", relayLink, state.relayUrl)
+    }
+
+    @Test
+    fun le_mode_direct_sans_adresse_est_une_erreur_franche_sans_sonde() {
+        var calls = 0
+        val (prefs, _) = storeWith(transportMode = TransportMode.DIRECT, comfyUrl = "")
+        val vm = DrawViewModel(prefs, { _, _ ->
+            calls++
+            200
+        }, mainDispatcher) { 1_000_000L }
+        vm.open(relayLink)
+        scheduler.advanceUntilIdle()
+
+        val state = vm.state.value
         assertEquals(0, calls)
+        assertEquals(DrawStatus.ERROR, state.status)
+        assertEquals(DrawMode.DIRECT, state.mode)
+        assertNull(state.url)
+        assertEquals(DrawNotice.DIRECT_NEEDS_BASE, state.message)
+    }
+
+    @Test
+    fun le_mode_direct_ne_bascule_pas_au_chargement_si_le_pack_lache() {
+        val (prefs, _) = storeWith(transportMode = TransportMode.DIRECT)
+        val vm = DrawViewModel(prefs, { _, _ -> 200 }, mainDispatcher) { 1_000_000L }
+        vm.open(relayLink)
+        scheduler.advanceUntilIdle()
+        assertEquals(DrawMode.DIRECT, vm.state.value.mode)
+
+        // Le pack décroche APRÈS la sonde : erreur réseau, pas de relais.
+        vm.pageNetworkError("connection refusée")
+        val state = vm.state.value
+        assertEquals(DrawStatus.ERROR, state.status)
+        assertEquals(DrawMode.DIRECT, state.mode)
+        assertTrue("la cible n'est jamais le relais : ${state.url}", state.url != relayLink)
+        assertFalse("aucune bascule automatique", state.switched)
+        assertTrue(state.message.orEmpty().contains(packBase))
+    }
+
+    @Test
+    fun reessayer_en_mode_direct_re_sonde_meme_sans_adresse() {
+        var calls = 0
+        val (prefs, _) = storeWith(transportMode = TransportMode.DIRECT, comfyUrl = "")
+        val vm = DrawViewModel(prefs, { _, _ ->
+            calls++
+            200
+        }, mainDispatcher) { 1_000_000L }
+        vm.open(relayLink)
+        scheduler.advanceUntilIdle()
+        assertEquals(DrawStatus.ERROR, vm.state.value.status)
+        assertEquals(0, calls)
+
+        // L'utilisateur corrige l'adresse dans les Réglages puis « Réessayer ».
+        prefs.setComfyUrl(packBase)
+        vm.retry()
+        assertEquals(DrawStatus.RESOLVING, vm.state.value.status)
+        scheduler.advanceUntilIdle()
+        assertEquals(1, calls)
+        assertEquals(DrawMode.DIRECT, vm.state.value.mode)
+        assertEquals(directPage, vm.state.value.url)
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.aih.companion.core.net.Http
 import com.aih.companion.core.net.errorText
 import com.aih.companion.core.prefs.AppPrefs
 import com.aih.companion.core.prefs.AppSettings
+import com.aih.companion.core.prefs.TransportMode
 import com.aih.companion.feature.settings.PairEvent
 import com.aih.companion.feature.settings.PairMessages
 import com.aih.companion.feature.settings.PairParseResult
@@ -114,33 +115,40 @@ class AppViewModel(
     }
 
     /**
-     * « Préférer le direct sur le réseau local » (onglet Dessin).
+     * Mode de transport (sélecteur UNIQUE du chemin réseau : API et dessin).
      *
-     * Enregistré TOUT DE SUITE : une case à cocher n'a pas de bouton
-     * « Enregistrer », et l'onglet Dessin lit la préférence au moment d'ouvrir
-     * un lien.
+     * Enregistré TOUT DE SUITE : les puces n'ont pas de bouton « Enregistrer »
+     * à côté, et l'onglet Dessin lit le mode au moment d'ouvrir un lien. Sans
+     * ça, choisir « Direct ComfyUI » puis quitter les Réglages ne changeait
+     * RIEN (le mode n'était écrit que par « Tester la connexion »).
      */
-    fun setPreferDirect(enabled: Boolean) {
-        if (prefs.getPreferDirect() == enabled) return
-        prefs.setPreferDirect(enabled)
-        _settings.update { it.copy(preferDirect = enabled) }
+    fun setTransportMode(mode: TransportMode) {
+        if (prefs.getTransportMode() == mode) return
+        prefs.setTransportMode(mode)
+        // Nouveau mode = nouvelle chance : le « direct KO sur ce réseau »
+        // mémorisé (5 min) ne doit pas court-circuiter la sonde du mode choisi.
+        if (prefs.getDirectKoUntil() > 0L) prefs.setDirectKoUntil(0L)
+        _settings.update { it.copy(transportMode = mode) }
     }
 
     /**
-     * Adresse du pack ComfyUI sur le réseau local (onglet Dessin).
+     * Adresse du pack ComfyUI — RÉGLAGE UNIQUE de l'app (bloc Serveur/Transport,
+     * champ « URL ComfyUI directe »). C'est elle que lit l'onglet Dessin.
      *
      * Gardée TELLE QUE saisie (le `/` final est retiré à la résolution) et
-     * enregistrée à chaque frappe : l'onglet Dessin la relit à l'ouverture.
+     * enregistrée à chaque frappe : sans ça, choisir « Direct ComfyUI » puis une
+     * adresse restait sans effet tant que « Tester la connexion » n'était pas
+     * pressé.
      */
-    fun setDrawDirectUrl(raw: String) {
+    fun setComfyUrl(raw: String) {
         val clean = raw.trim()
-        if (prefs.getDrawDirectUrl() == clean) return
-        prefs.setDrawDirectUrl(clean)
+        if (prefs.getComfyUrl() == clean) return
+        prefs.setComfyUrl(clean)
         // Nouvelle adresse = nouvelle chance : le « direct KO sur ce réseau »
         // mémorisé (5 min) avait été posé pour l'ANCIENNE adresse (faute de
         // frappe, mauvais port…) — le garder court-circuiterait la sonde.
         if (prefs.getDirectKoUntil() > 0L) prefs.setDirectKoUntil(0L)
-        _settings.update { it.copy(drawDirectUrl = clean) }
+        _settings.update { it.copy(comfyUrl = clean) }
     }
 
     /** Relance la vérification avec les réglages courants. */
