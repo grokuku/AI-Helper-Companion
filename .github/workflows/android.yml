@@ -68,10 +68,18 @@ jobs:
         # Sans cette étape, Gradle signe l'APK avec un debug.keystore régénéré à
         # chaque run (runner neuf) → signature différente à chaque build → Android
         # refuse la mise à jour (il faut désinstaller/réinstaller).
-        # Si le secret ANDROID_KEYSTORE_B64 existe, on décode le keystore dans
-        # $RUNNER_TEMP (jamais dans le dépôt) et on exporte les variables que
-        # app/build.gradle.kts lit pour signer en debug. Secrets absents → build
-        # inchangé (signature debug par défaut), aucun échec.
+        #
+        # DEUX sources possibles, dans cet ordre :
+        #   A) secret GitHub ANDROID_KEYSTORE_B64 (+ _PASSWORD / _ALIAS /
+        #      _KEY_PASSWORD) : chemin propre, PRIORITAIRE dès qu'il existe ;
+        #   B) sinon, la clé stable versionnée dans le dépôt
+        #      (.github/signing/aih.keystore.b64 + aih-signing.properties).
+        #      Choix assumé : dépôt public, la clé n'est pas un secret, elle sert
+        #      juste à des mises à jour de build de test. Voir README.md.
+        #
+        # Dans les deux cas : keystore décodé dans $RUNNER_TEMP (jamais dans le
+        # dépôt), chmod 600, empreinte SHA-256 vérifiée par keytool, puis
+        # export des variables lues par app/build.gradle.kts via $GITHUB_ENV.
         # Les secrets sont lus via `env:` pour ne jamais dépendre du contexte
         # `secrets` dans une expression `if:`.
         env:
@@ -81,29 +89,72 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -e
-          if [ -z "${KEYSTORE_B64:-}" ]; then
-            echo "::notice::Secret ANDROID_KEYSTORE_B64 absent → signature debug par défaut (APK non mis à jour en place d'un run à l'autre)."
-            exit 0
+          SIGNING_DIR="$GITHUB_WORKSPACE/.github/signing"
+          PROPS="$SIGNING_DIR/aih-signing.properties"
+          REPO_B64="$SIGNING_DIR/aih.keystore.b64"
+          # prop <clé> : lit « clé = valeur » dans le .properties du dépôt.
+          prop() {
+            [ -f "$PROPS" ] || return 0
+            grep -m1 -E "^[[:space:]]*$1[[:space:]]*=" "$PROPS" \
+              | sed -E 's/^[^=]*=[[:space:]]*//' | tr -d '\r' \
+              | sed -E 's/[[:space:]]+$//' || true
+          }
+          KEYSTORE_FILE="$RUNNER_TEMP/aih.keystore"
+          rm -f "$KEYSTORE_FILE"
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            # ── Option A : secret GitHub (prioritaire) ──
+            SOURCE="secret GitHub ANDROID_KEYSTORE_B64"
+            if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+              echo "::error::Secret ANDROID_KEYSTORE_PASSWORD manquant alors que ANDROID_KEYSTORE_B64 est présent."
+              exit 1
+            fi
+            SIGN_PASSWORD="$KEYSTORE_PASSWORD"
+            SIGN_ALIAS="${KEY_ALIAS:-$(prop store.alias)}"
+            SIGN_ALIAS="${SIGN_ALIAS:-aih}"
+            SIGN_KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | base64 -d > "$KEYSTORE_FILE"
+          else
+            # ── Option B : clé stable versionnée dans le dépôt ──
+            SOURCE="fichier du dépôt .github/signing/aih.keystore.b64"
+            if [ ! -f "$REPO_B64" ]; then
+              echo "::error::Ni secret ANDROID_KEYSTORE_B64 ni $REPO_B64 : aucune clé stable disponible."
+              exit 1
+            fi
+            SIGN_PASSWORD="$(prop store.password)"
+            if [ -z "$SIGN_PASSWORD" ]; then
+              echo "::error::Mot de passe introuvable dans $PROPS (clé « store.password »)."
+              exit 1
+            fi
+            SIGN_ALIAS="$(prop store.alias)"
+            SIGN_ALIAS="${SIGN_ALIAS:-aih}"
+            SIGN_KEY_PASSWORD="$(prop key.password)"
+            SIGN_KEY_PASSWORD="${SIGN_KEY_PASSWORD:-$SIGN_PASSWORD}"
+            tr -d ' \n\r\t' < "$REPO_B64" | base64 -d > "$KEYSTORE_FILE"
           fi
-          if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
-            echo "::error::Secret ANDROID_KEYSTORE_PASSWORD manquant alors que ANDROID_KEYSTORE_B64 est présent."
-            exit 1
-          fi
-          KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
-          printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | base64 -d > "$KEYSTORE_FILE"
           chmod 600 "$KEYSTORE_FILE"
           # Un base64 tronqué donnerait un keystore illisible : on vérifie tôt.
           if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::ANDROID_KEYSTORE_B64 décodé en fichier vide."
+            echo "::error::Keystore décodé vide ($SOURCE)."
+            exit 1
+          fi
+          # Empreinte SHA-256 : prouve que keytool sait ouvrir le keystore avec
+          # cet alias et ce mot de passe (échec net ici plutôt que dans Gradle).
+          FP="$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$SIGN_PASSWORD" \
+            -alias "$SIGN_ALIAS" 2>/dev/null \
+            | grep -m1 'SHA256:' | sed -E 's/.*SHA256:[[:space:]]*//' || true)"
+          if [ -z "$FP" ]; then
+            echo "::error::Keystore illisible ou alias/mot de passe invalide ($SOURCE)."
             exit 1
           fi
           {
             echo "ANDROID_KEYSTORE_FILE=$KEYSTORE_FILE"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "ANDROID_KEY_ALIAS=${KEY_ALIAS:-aih}"
-            echo "ANDROID_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            echo "ANDROID_KEYSTORE_PASSWORD=$SIGN_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$SIGN_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$SIGN_KEY_PASSWORD"
+            echo "AIH_SIGNING_SOURCE=$SOURCE"
           } >> "$GITHUB_ENV"
-          echo "::notice::Signature stable activée (alias ${KEY_ALIAS:-aih}, keystore $KEYSTORE_FILE)."
+          echo "::notice::Signature stable activée (alias $SIGN_ALIAS, source : $SOURCE)."
+          echo "::notice::Empreinte SHA-256 du certificat : $FP"
 
       - name: Unit tests + assembleDebug
         # Borne de sécurité : un test qui boucle (temps virtuel infini) échoue en
@@ -144,9 +195,9 @@ jobs:
             echo "- Android SDK : \`${ANDROID_HOME:-$ANDROID_SDK_ROOT}\`"
             echo "- Commande : \`./gradlew testDebugUnitTest assembleDebug\`"
             if [ -n "${ANDROID_KEYSTORE_FILE:-}" ]; then
-              echo "- Signature : clé stable (secret \`ANDROID_KEYSTORE_B64\`)"
+              echo "- Signature : clé stable (source : ${AIH_SIGNING_SOURCE:-?})"
             else
-              echo "- Signature : debug par défaut (secret \`ANDROID_KEYSTORE_B64\` absent)"
+              echo "- Signature : debug par défaut (aucune clé stable)"
             fi
             echo "- APK attendu : \`app/build/outputs/apk/debug/app-debug.apk\`"
             echo "- Artefact : \`ai-helper-companion-test-${{ steps.vars.outputs.sha7 }}\`"

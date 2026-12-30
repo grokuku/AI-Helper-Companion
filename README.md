@@ -150,17 +150,42 @@ Gradle generates in `~/.android` — on a fresh GitHub runner that key is
 **regenerated on every run**, so the signature changes at each build and Android
 refuses to install the update over the previous app (uninstall/reinstall needed).
 
-Fix: a stable keystore kept in GitHub **secrets** (never in the public repo).
+**Current setup — option B: the key lives in the repository.** The workflow step
+*Prepare stable signing key* decodes `.github/signing/aih.keystore.b64` into
+`$RUNNER_TEMP/aih.keystore` (never inside the repo), reads the alias/password
+from `.github/signing/aih-signing.properties`, checks the certificate with
+`keytool` and exports `ANDROID_KEYSTORE_FILE` / `ANDROID_KEYSTORE_PASSWORD` /
+`ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`. `app/build.gradle.kts` then signs
+the **debug** build with that stable config. Nothing to do on the GitHub side:
+every CI run is signed with the same key.
 
-1. `scripts/make-keystore.sh` — generates `~/aih-signing/release.keystore`
-   (PKCS12, alias `aih`, 10000 days) and prints the base64 + password.
-2. Create 3 repository secrets: `ANDROID_KEYSTORE_B64`,
-   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`aih`).
-3. The workflow decodes the keystore into `$RUNNER_TEMP/release.keystore` and
-   exports `ANDROID_KEYSTORE_FILE` / `ANDROID_KEYSTORE_PASSWORD` /
-   `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`; `app/build.gradle.kts` then signs
-   the **debug** build with it. Secrets missing → unchanged default debug signing
-   (local builds are unaffected either way).
+- alias `aih`, PKCS12, RSA 2048, 10000 days, `CN=AI Helper Companion, O=AIH`;
+  the password is in `.github/signing/aih-signing.properties`.
+- **The key is public** (public repository): it is not a secret and protects
+  nothing. It only exists so that test builds update in place. Do **not** reuse
+  it for a store release — create a separate upload key for that.
+- The phone currently carries a build signed with a random debug key: **one
+  last uninstall/reinstall** is needed, after which every later build installs
+  in place.
+
+**Later — switch to option A (GitHub secret) if you want the key out of the
+repo.** The secret always wins over the repo file, so switching is incremental:
+
+1. `scripts/make-keystore.sh` — generates a new keystore outside the repo
+   (`~/aih-signing/release.keystore`, PKCS12, alias `aih`, 10000 days) and
+   prints the base64 + password (keep them safe: without them no signed update
+   is possible).
+2. Create the repository secrets: `ANDROID_KEYSTORE_B64`,
+   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`aih`), optionally
+   `ANDROID_KEY_PASSWORD`.
+3. Delete `.github/signing/aih.keystore.b64` and
+   `.github/signing/aih-signing.properties` (the workflow keeps working: it
+   fails loudly only if *neither* source is present).
+4. The workflow then decodes the secret instead of the repo file — same
+   exported variables, same signing config.
+
+Local builds are unaffected either way: with `AIH_KEYSTORE_FILE` (or
+`ANDROID_KEYSTORE_FILE`) unset, Gradle falls back to the default debug signing.
 
 ## Notes
 

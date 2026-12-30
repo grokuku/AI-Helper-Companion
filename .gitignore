@@ -16,10 +16,16 @@ app/release/
 app/debug/
 captures/
 
-# ── Secrets de signature (JAMAIS dans le dépôt public) ─
+# ── Signature ─────────────────────────────────────────
+# Aucun keystore BINAIRE dans le dépôt : *.keystore / *.jks / *.p12 restent
+# ignorés. En revanche la clé de signature stable « option B » est
+# VOLONTAIREMENT versionnée en base64 dans .github/signing/ (dépôt public
+# assumé, voir README.md → « Stable signing »).
 *.keystore
 *.jks
 *.p12
+!.github/signing/aih.keystore.b64
+!.github/signing/aih-signing.properties
 
 # ── Kotlin / Java ─────────────────────────────────────
 *.hprof
