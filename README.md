@@ -72,8 +72,8 @@ drawing / image generation, gallery browsing and resource monitoring.
 │       │   └── ui/                       # thème Solarized, ImageLoader Coil, AuthAsyncImage
 │       ├── main/res/                     # thème, couleurs, réseau (cleartext), file_paths (partage)
 │       └── test/java/com/aih/companion/  # tests JVM (JUnit + MockWebServer)
-├── gradle/wrapper/                       # Gradle wrapper 8.10.2
-├── build.gradle.kts                      # versions des plugins (AGP 8.1.0, Kotlin 1.9.0)
+├── gradle/wrapper/                       # Gradle wrapper 8.14.3
+├── build.gradle.kts                      # versions des plugins (AGP 8.13.2, Kotlin 2.2.21)
 ├── settings.gradle.kts                   # rootProject.name = "AIHelperCompanion"
 └── gradle.properties
 ```
@@ -89,7 +89,7 @@ drawing / image generation, gallery browsing and resource monitoring.
 - **Coil sur le même client** (`AppImageLoader`) : sans l'en-tête Bearer les
   vignettes `/api/media/<id>/thumbnail` répondraient 401. Cache disque Coil borné
   à 256 Mo, pas de Room.
-- **Navigation par état** (pas de navigation-compose : Compose 1.5.0 est figé) —
+- **Navigation par état** (pas de navigation-compose) —
   `nav/NavState.kt` contient la réduction pure (`reduce`), testée en JVM.
 - **URL d'images relatives** : le serveur renvoie `/api/media/<id>/download`, le
   préfixage par `base_url` est fait par `data/gallery/GalleryUrls.kt`.
@@ -98,7 +98,7 @@ drawing / image generation, gallery browsing and resource monitoring.
 
 ## Build
 
-Requirements: JDK 17 and an Android SDK (platform 34, build-tools).
+Requirements: JDK 21 and an Android SDK (platform 36, build-tools 36.0.0).
 
 ```bash
 ./gradlew testDebugUnitTest   # JVM unit tests
@@ -110,21 +110,22 @@ workflow does it for you (see below).
 
 ### Version set
 
-The versions are the ones already validated by the older test project
-`/projects/AI-Helper/android` (still present, package `com.aih.preview`):
+The toolchain is the one available in the build image (JDK 21 and an Android SDK
+containing **only** `platforms/android-36` + `build-tools/36.0.0`), which is also
+what the build farm uses:
 
 | Component         | Version |
 | ----------------- | ------- |
-| Gradle            | 8.10.2  |
-| Android Gradle Plugin | 8.1.0 |
-| Kotlin            | 1.9.0   |
-| Compose compiler  | 1.5.0   |
-| Compose UI / Material3 | 1.5.0 / 1.1.2 |
+| Gradle            | 8.14.3  |
+| Android Gradle Plugin | 8.13.2 |
+| Kotlin            | 2.2.21  |
+| Compose compiler  | plugin `org.jetbrains.kotlin.plugin.compose` 2.2.21 |
+| Compose BOM       | 2025.09.01 → Compose 1.9.2 / Material3 1.4.0 |
 | OkHttp            | 4.12.0  |
-| Coil              | 2.4.0   |
+| Coil              | 2.7.0   |
 | MockWebServer (tests) | 4.12.0 |
-| compileSdk / targetSdk / minSdk | 34 / 34 / 24 |
-| JDK               | 17      |
+| compileSdk / targetSdk / minSdk | 36 / 36 / 24 |
+| JDK               | 21 (bytecode Java/Kotlin : 17) |
 
 ## CI — test build on every push to `main`
 
@@ -132,7 +133,8 @@ The versions are the ones already validated by the older test project
 *workflow_dispatch*):
 
 1. check out the repo,
-2. install JDK 17 (temurin) and Gradle (cached),
+2. install JDK 21 (temurin) and Gradle (cached), and make sure `platforms;android-36`
+   + `build-tools;36.0.0` are present in the runner SDK,
 3. `./gradlew testDebugUnitTest assembleDebug`,
 4. upload the APK as the artifact **`ai-helper-companion-test-<short-sha>`**
    (built from `app/build/outputs/apk/debug/app-debug.apk`, kept 14 days),

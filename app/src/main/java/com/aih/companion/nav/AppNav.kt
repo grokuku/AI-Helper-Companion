@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
@@ -205,7 +205,7 @@ private fun LoadingGate(modifier: Modifier = Modifier) {
 
 private fun tabIcon(tab: AppTab): ImageVector = when (tab) {
     AppTab.GALLERY -> Icons.Filled.PhotoLibrary
-    AppTab.CHAT -> Icons.Filled.Chat
+    AppTab.CHAT -> Icons.AutoMirrored.Filled.Chat
     AppTab.DRAW -> Icons.Filled.Brush
     AppTab.MONITOR -> Icons.Filled.Speed
 }

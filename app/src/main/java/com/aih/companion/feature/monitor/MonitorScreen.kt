@@ -425,7 +425,7 @@ private fun MetricCard(
         )
         if (fraction != null) {
             LinearProgressIndicator(
-                progress = fraction.coerceIn(0f, 1f),
+                progress = { fraction.coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp)

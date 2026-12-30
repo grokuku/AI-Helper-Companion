@@ -18,12 +18,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -326,7 +326,7 @@ private fun ChatInput(state: ChatUiState, vm: ChatViewModel) {
                 }
             } else {
                 IconButton(onClick = { vm.send() }, enabled = state.canSend) {
-                    Icon(Icons.Filled.Send, contentDescription = "Envoyer")
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Envoyer")
                 }
             }
         }
