@@ -132,7 +132,9 @@ fun DrawScreen(vm: DrawViewModel, modifier: Modifier = Modifier) {
                 DrawWebView(
                     url = url,
                     onPageLoaded = { vm.pageLoaded() },
-                    onHttpError = { code -> if (code == 410) vm.pageExpired() else vm.pageHttpError(code) },
+                    onHttpError = { code, reason ->
+                        if (code == 410) vm.pageExpired() else vm.pageHttpError(code, reason)
+                    },
                     onNetworkError = { vm.pageNetworkError() },
                     onCreated = { webView = it },
                 )
@@ -275,6 +277,24 @@ private fun DrawLinkEntry(
     }
 }
 
+/** En-tête par lequel le relais AI-Helper dit POURQUOI il refuse la page. */
+private const val REASON_HEADER = "X-AIH-Reason"
+
+/**
+ * Motif machine d'une réponse HTTP en erreur (en-tête [REASON_HEADER]), ou
+ * `null` s'il est absent (portail de connexion, proxy, pack en direct…).
+ * La comparaison de nom est insensible à la casse (Android peut normaliser).
+ */
+private fun errorReason(errorResponse: WebResourceResponse): String? = try {
+    errorResponse.responseHeaders
+        ?.entries
+        ?.firstOrNull { it.key.equals(REASON_HEADER, ignoreCase = true) }
+        ?.value
+        ?.takeIf { it.isNotBlank() }
+} catch (e: Exception) {
+    null
+}
+
 /**
  * WebView de la page de dessin : JavaScript + DOM storage, import d'image
  * (`<input type="file">` → sélecteur d'images), erreurs HTTP/réseau remontées
@@ -285,7 +305,7 @@ private fun DrawLinkEntry(
 private fun DrawWebView(
     url: String,
     onPageLoaded: () -> Unit,
-    onHttpError: (Int) -> Unit,
+    onHttpError: (Int, String?) -> Unit,
     onNetworkError: () -> Unit,
     onCreated: (WebView) -> Unit,
     modifier: Modifier = Modifier,
@@ -353,7 +373,8 @@ private fun DrawWebView(
                         errorResponse: WebResourceResponse,
                     ) {
                         // Seule la page principale compte (pas les sous-ressources).
-                        if (request.isForMainFrame) onHttpError(errorResponse.statusCode)
+                        if (!request.isForMainFrame) return
+                        onHttpError(errorResponse.statusCode, errorReason(errorResponse))
                     }
 
                     override fun onReceivedError(

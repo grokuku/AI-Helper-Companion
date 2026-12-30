@@ -1,5 +1,6 @@
 package com.aih.companion.nav
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -86,6 +87,10 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
 
     // 2) Écran de garde (config absente, 401, serveur injoignable) ou Réglages.
     if (nav.showSettings || nav.settingsLocked) {
+        // Retour Android : les Réglages ouverts depuis l'engrenage sont une
+        // surcouche plein écran, le retour revient aux onglets. Une garde
+        // verrouillée (accès refusé) n'a pas d'échappatoire : rien à fermer.
+        BackHandler(enabled = nav.gate == AuthGate.AUTHORIZED) { appVm.closeSettings() }
         SettingsScreen(
             settings = settings,
             session = session,

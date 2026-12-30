@@ -127,6 +127,99 @@ class DrawStateTest {
         assertTrue(pageExpired.message!!.contains("expiré"))
     }
 
+    // ── 503 : pourquoi, pas seulement un code ──────────────────────────────
+
+    @Test
+    fun un_503_du_relais_dit_que_le_relais_n_est_pas_configure() {
+        val state = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageHttpError(503),
+        )
+        assertEquals(DrawStatus.ERROR, state.status)
+        val message = state.message!!
+        assertTrue("le message dit la CAUSE", message.contains("pas configuré"))
+        assertTrue("le réglage manquant est nommé", message.contains("comfy_base_url"))
+        assertTrue("le code reste pour le diagnostic", message.contains("HTTP 503"))
+    }
+
+    @Test
+    fun le_motif_machine_du_relais_prime_sur_le_code() {
+        val loading = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
+
+        val notConfigured = reduceDraw(
+            loading,
+            DrawEvent.PageHttpError(503, DrawReason.RELAY_NOT_CONFIGURED),
+        )
+        assertTrue(notConfigured.message!!.contains("comfy_base_url"))
+
+        val packDown = reduceDraw(
+            loading,
+            DrawEvent.PageHttpError(502, DrawReason.PACK_UNREACHABLE),
+        )
+        assertTrue(packDown.message!!.contains("pas joignable"))
+
+        val redirect = reduceDraw(
+            loading,
+            DrawEvent.PageHttpError(502, DrawReason.PACK_REDIRECT),
+        )
+        assertTrue(redirect.message!!.contains("pas joignable"))
+
+        val timeout = reduceDraw(
+            loading,
+            DrawEvent.PageHttpError(504, DrawReason.PACK_TIMEOUT),
+        )
+        assertTrue(timeout.message!!.contains("pas répondu à temps"))
+
+        val unexpected = reduceDraw(
+            loading,
+            DrawEvent.PageHttpError(502, DrawReason.PACK_STATUS),
+        )
+        assertTrue(unexpected.message!!.contains("erreur"))
+    }
+
+    @Test
+    fun un_503_sur_un_lien_direct_accuse_le_proxy_ou_le_pack() {
+        val direct = "http://192.168.1.100:8188/aih/draw/tok123?l=fr"
+        val state = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(direct)),
+            DrawEvent.PageHttpError(503),
+        )
+        val message = state.message!!
+        assertFalse(
+            "un lien direct ne peut pas accuser le relais AI-Helper",
+            message.contains("comfy_base_url"),
+        )
+        assertTrue(message.contains("indisponible"))
+        assertTrue(message.contains("HTTP 503"))
+    }
+
+    @Test
+    fun un_401_ou_403_accuse_le_portail_de_connexion() {
+        val loading = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
+        for (code in listOf(401, 403)) {
+            val state = reduceDraw(loading, DrawEvent.PageHttpError(code))
+            assertTrue("code $code", state.message!!.contains("portail de connexion"))
+            assertTrue("code $code", state.message!!.contains("HTTP $code"))
+        }
+    }
+
+    @Test
+    fun le_motif_machine_du_relais_ne_touche_pas_le_410() {
+        val state = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageHttpError(410, DrawReason.RELAY_NOT_CONFIGURED),
+        )
+        assertTrue(state.message!!.contains("expiré"))
+    }
+
+    @Test
+    fun is_relayed_distingue_le_relais_du_pack_direct() {
+        assertTrue(DrawLink.isRelayed(relayLink))
+        assertFalse(DrawLink.isRelayed("http://192.168.1.100:8188/aih/draw/tok123?l=fr"))
+        assertFalse(DrawLink.isRelayed(null))
+        assertFalse(DrawLink.isRelayed("pas une url"))
+    }
+
     @Test
     fun erreur_sans_lien_courant_est_ignoree() {
         val untouched = reduceDraw(DrawState(), DrawEvent.PageHttpError(410))

@@ -23,6 +23,44 @@ enum class DrawFailure(val message: String) {
             "Relance la node AIH Phone Canvas pour obtenir un nouveau QR code."
     ),
 
+    /**
+     * 503 du RELAIS AI-Helper : l'URL du pack ComfyUI (``comfy_base_url``)
+     * n'est pas configurée côté AI-Helper — c'est l'état NORMAL d'un relais
+     * installé mais pas encore branché sur le pack.
+     */
+    RELAY_NOT_CONFIGURED(
+        "Le relais AI-Helper n'est pas configuré : l'« URL du pack ComfyUI » " +
+            "(comfy_base_url) manque côté serveur. Renseigne-la dans " +
+            "Admin → Global → Relais ComfyUI, ou ouvre le lien direct de la node."
+    ),
+
+    /** Le relais répond, mais le pack est injoignable (hôte mort, portail…). */
+    PACK_UNREACHABLE(
+        "Le relais AI-Helper répond, mais le pack ComfyUI n'est pas joignable " +
+            "depuis lui (hôte hors ligne ou protégé par un portail de connexion)."
+    ),
+
+    /** Le pack (ou le relais) n'a pas répondu dans le délai imparti. */
+    PACK_TIMEOUT("Le serveur ComfyUI n'a pas répondu à temps : réessaie dans un instant."),
+
+    /** Le pack a répondu autre chose que la page (statut inattendu, 5xx…). */
+    PACK_UNEXPECTED(
+        "Le serveur ComfyUI a répondu par une erreur : vérifie le pack et " +
+            "l'URL du pack configurée côté AI-Helper."
+    ),
+
+    /** 401/403 : un portail de connexion (Authentik) a intercepté le chemin. */
+    ACCESS_DENIED(
+        "Accès refusé par un portail de connexion (Authentik ?) : le chemin de la " +
+            "page de dessin doit être exempté d'authentification."
+    ),
+
+    /** 503/502 d'un intermédiaire (reverse proxy) sur un lien direct vers le pack. */
+    UNAVAILABLE(
+        "Le serveur qui héberge la page de dessin est momentanément indisponible " +
+            "(proxy ou pack arrêté ?)."
+    ),
+
     /** Réponse HTTP en erreur autre que 410 (404, 5xx…). */
     HTTP("Le serveur a refusé la page de dessin."),
 
@@ -31,6 +69,51 @@ enum class DrawFailure(val message: String) {
 
     /** Échec de rendu de la page (erreur de chargement générique). */
     PAGE("La page de dessin n'a pas pu s'afficher."),
+}
+
+/**
+ * Motifs machine que le relais AI-Helper pose dans l'en-tête ``X-AIH-Reason``
+ * (cf. ``backend/routes/comfy.py``, constantes ``REASON_*``).
+ */
+object DrawReason {
+    const val TOKEN_INVALID = "token_invalid"
+    const val RELAY_NOT_CONFIGURED = "relay_not_configured"
+    const val PACK_UNREACHABLE = "pack_unreachable"
+    const val PACK_TIMEOUT = "pack_timeout"
+    const val PACK_REDIRECT = "pack_redirect"
+    const val PACK_STATUS = "pack_status"
+    const val PACK_TOO_LARGE = "pack_too_large"
+}
+
+/**
+ * Message affiché pour une réponse HTTP en erreur de la page de dessin.
+ *
+ * Le MOTIF vient d'abord de [reason] (en-tête ``X-AIH-Reason`` du relais,
+ * l'information la plus sûre) ; à défaut, du code seul et de [relayed] (un
+ * 503 sur le relais = « pas d'URL de pack configurée », un 503 en direct =
+ * proxy/portail devant le pack). Le code reste en fin de message pour le
+ * diagnostic.
+ */
+fun drawHttpErrorMessage(code: Int, relayed: Boolean, reason: String?): String {
+    if (code == 410) return DrawFailure.EXPIRED.message
+    val failure = when (reason?.trim()?.lowercase()) {
+        DrawReason.RELAY_NOT_CONFIGURED -> DrawFailure.RELAY_NOT_CONFIGURED
+        DrawReason.PACK_UNREACHABLE, DrawReason.PACK_REDIRECT -> DrawFailure.PACK_UNREACHABLE
+        DrawReason.PACK_TIMEOUT -> DrawFailure.PACK_TIMEOUT
+        DrawReason.PACK_TOO_LARGE, DrawReason.PACK_STATUS -> DrawFailure.PACK_UNEXPECTED
+        DrawReason.TOKEN_INVALID -> DrawFailure.HTTP
+        else -> when (code) {
+            401, 403 -> DrawFailure.ACCESS_DENIED
+            502, 503 -> if (relayed) {
+                if (code == 503) DrawFailure.RELAY_NOT_CONFIGURED else DrawFailure.PACK_UNREACHABLE
+            } else {
+                DrawFailure.UNAVAILABLE
+            }
+            504 -> DrawFailure.PACK_TIMEOUT
+            else -> DrawFailure.HTTP
+        }
+    }
+    return "${failure.message} (HTTP $code)"
 }
 
 /**
@@ -74,7 +157,7 @@ sealed class DrawEvent {
     object PageLoaded : DrawEvent()
 
     /** La WebView a reçu une réponse HTTP en erreur pour la page principale. */
-    data class PageHttpError(val code: Int) : DrawEvent()
+    data class PageHttpError(val code: Int, val reason: String? = null) : DrawEvent()
 
     /** La WebView n'a pas pu joindre le serveur / charger la page. */
     object PageNetworkError : DrawEvent()
@@ -124,10 +207,13 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
     is DrawEvent.PageHttpError -> if (state.url == null) {
         state
     } else {
-        val failure = if (event.code == 410) DrawFailure.EXPIRED else DrawFailure.HTTP
         state.copy(
             status = DrawStatus.ERROR,
-            message = if (event.code == 410) failure.message else "${failure.message} (HTTP ${event.code})",
+            message = drawHttpErrorMessage(
+                code = event.code,
+                relayed = DrawLink.isRelayed(state.url),
+                reason = event.reason,
+            ),
         )
     }
 

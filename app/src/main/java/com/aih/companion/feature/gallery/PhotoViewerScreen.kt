@@ -1,5 +1,6 @@
 package com.aih.companion.feature.gallery
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +68,16 @@ fun PhotoViewerScreen(
     var scale by remember(item.id) { mutableStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
     var showInfo by remember(item.id) { mutableStateOf(false) }
+
+    // Retour Android : la visionneuse est une surcouche plein écran, le retour
+    // la referme (le dialogue d'informations d'abord) au lieu de quitter l'app.
+    BackHandler(enabled = true) {
+        when (galleryBackTarget(viewerOpen = true, infoDialogOpen = showInfo)) {
+            GalleryBackTarget.CLOSE_INFO -> showInfo = false
+            GalleryBackTarget.CLOSE_VIEWER -> onClose()
+            GalleryBackTarget.GRID -> Unit
+        }
+    }
 
     Scaffold(
         modifier = modifier,

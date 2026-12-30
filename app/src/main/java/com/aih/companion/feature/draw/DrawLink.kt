@@ -108,6 +108,21 @@ object DrawLink {
     fun extractToken(raw: String): String? = (validate(raw) as? DrawLinkResult.Valid)?.token
 
     /**
+     * Vrai si l'URL passe par le RELAIS AI-Helper (`/api/comfy/draw/<jeton>`),
+     * faux si elle vise le pack en direct (`/aih/draw/<jeton>`) ou si elle est
+     * illisible. Sert à qualifier un code HTTP (un 503 du relais = URL du pack
+     * non configurée ; un 503 en direct = proxy/portail devant le pack).
+     */
+    fun isRelayed(url: String?): Boolean {
+        val path = try {
+            URI(url.orEmpty()).rawPath.orEmpty()
+        } catch (e: URISyntaxException) {
+            return false
+        }
+        return path.startsWith(RELAY_PREFIX)
+    }
+
+    /**
      * Lien normalisé d'un lien valide, ou `null` s'il est refusé (utilisé pour
      * ne jamais persister ni charger un lien douteux).
      */

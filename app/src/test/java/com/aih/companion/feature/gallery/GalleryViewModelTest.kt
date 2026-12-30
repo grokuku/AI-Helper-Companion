@@ -273,6 +273,22 @@ class GalleryViewModelTest {
         assertNull(vm.viewer.value)
     }
 
+    @Test
+    fun le_retour_android_ferme_la_visionneuse_ouverte() {
+        val repo = FakeRepo(listOf(item(1), item(2)))
+        val vm = viewModel(repo)
+        vm.start()
+        val state = await(vm) { it.items.size == 2 }
+
+        vm.openViewer(state.items[0])
+        val target = galleryBackTarget(viewerOpen = vm.viewer.value != null, infoDialogOpen = false)
+        assertEquals(GalleryBackTarget.CLOSE_VIEWER, target)
+        if (target == GalleryBackTarget.CLOSE_VIEWER) vm.closeViewer()
+
+        assertNull("le retour referme la visionneuse, l'application reste ouverte", vm.viewer.value)
+        assertEquals("la grille n'est pas rechargée par le retour", 2, vm.state.value.items.size)
+    }
+
     // ── erreurs ────────────────────────────────────────────────────────────
 
     @Test

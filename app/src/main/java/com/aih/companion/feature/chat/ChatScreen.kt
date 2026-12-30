@@ -1,5 +1,6 @@
 package com.aih.companion.feature.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +77,11 @@ fun ChatScreen(
     val state by vm.state.collectAsState()
 
     LaunchedEffect(Unit) { vm.start() }
+
+    // Retour Android : le panneau Historique recouvre la conversation, le
+    // retour le referme au lieu de quitter l'app ; ailleurs (conversation),
+    // comportement Android par défaut.
+    BackHandler(enabled = state.historyOpen) { vm.setHistoryOpen(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
         ChatHeader(state = state, vm = vm)

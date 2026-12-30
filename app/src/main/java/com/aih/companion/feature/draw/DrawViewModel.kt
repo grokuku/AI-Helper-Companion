@@ -30,7 +30,15 @@ class DrawViewModel(private val prefs: AppPrefs) : ViewModel() {
 
     fun pageLoaded() = dispatch(DrawEvent.PageLoaded)
 
-    fun pageHttpError(code: Int) = dispatch(DrawEvent.PageHttpError(code))
+    /**
+     * Erreur HTTP de la page principale.
+     *
+     * @param code statut HTTP reçu par la WebView.
+     * @param reason motif machine de l'en-tête ``X-AIH-Reason`` (relais
+     *   AI-Helper), ``null`` si absent (portail, proxy, pack…).
+     */
+    fun pageHttpError(code: Int, reason: String? = null) =
+        dispatch(DrawEvent.PageHttpError(code, reason))
 
     fun pageNetworkError() = dispatch(DrawEvent.PageNetworkError)
 
