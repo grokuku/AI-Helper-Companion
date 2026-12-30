@@ -37,6 +37,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // versionName exposée dans l'écran Réglages (BuildConfig.VERSION_NAME).
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.0"
@@ -50,11 +52,18 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics:1.5.0")
     implementation("androidx.compose.ui:ui-tooling-preview:1.5.0")
     implementation("androidx.compose.material3:material3:1.1.2")
+    // Icônes des onglets (PhotoLibrary, Chat, Brush, Speed…).
+    implementation("androidx.compose.material:material-icons-extended:1.5.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.6.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.6.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.4.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    // Vrai org.json côté tests JVM (le stub d'android.jar lève « not mocked »).
+    testImplementation("org.json:json:20231013")
 }

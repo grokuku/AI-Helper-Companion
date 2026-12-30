@@ -5,27 +5,69 @@ Mobile companion app for **AI-Helper** (Android, Kotlin + Jetpack Compose).
 The goal is a phone client that talks to an AI-Helper backend over HTTP: chat,
 drawing / image generation, gallery browsing and resource monitoring.
 
-> **Status: first draft.** The app currently ships a single screen only — backend URL +
-> API key settings, then a live gallery that polls `/api/preview/recent`
-> (`GET`, Bearer token) and displays the images returned by
-> `/api/preview/image/<id>`. Chat, drawing and monitoring are still to come.
+> **Status: P0 + P1 done.** Settings (URL + API key + transport mode), connection
+> check (`/api/health` then `/api/auth/me`) and the gallery (`/api/media`) are
+> wired. Chat, drawing and monitoring are placeholders waiting for P2–P4.
+
+## What the app does today
+
+- **Réglages** — AI-Helper URL, API key (masked), transport mode
+  (`PROXY` / `DIRECT` / `AUTO`), direct ComfyUI URL (shown for `DIRECT` / `AUTO`),
+  default chat preset, **Tester** button, connected account + role + app version.
+- **Garde d'entrée** — missing URL/key, `401` on `/api/auth/me` or an unreachable
+  backend ⇒ the Settings screen is forced and the bottom tabs are hidden.
+- **Galerie** — paged grid of 256 px thumbnails (`LazyVerticalGrid`, `aspectRatio 1`),
+  infinite scroll, pull-to-refresh, filters (folders, formats, tags, favourite,
+  status actifs/corbeille) fed by `/api/media/folders|formats|tags`, sort menu,
+  full-screen viewer (512 px thumbnail then `/download`, pinch-zoom + pan) with
+  favourite / trash / restore / share (FileProvider) / info actions.
+- **Chat · Dessin · Monitoring** — placeholder tabs (P2, P3, P4).
 
 ## Repository layout
 
 ```
 .
-├── .github/workflows/android.yml   # CI: builds a "test" (debug) APK on every push to main
-├── app/                            # Android application module (Kotlin, Compose)
-│   ├── build.gradle.kts            # namespace/applicationId: com.aih.companion
+├── .github/workflows/android.yml         # CI: "test" (debug) APK on every push to main
+├── app/
+│   ├── build.gradle.kts                  # namespace/applicationId: com.aih.companion
 │   └── src/
-│       ├── main/java/com/aih/companion/MainActivity.kt
-│       ├── main/res/               # theme, colors, network_security_config (cleartext)
-│       └── test/java/com/aih/companion/   # JVM unit tests
-├── gradle/wrapper/                 # Gradle wrapper 8.10.2
-├── build.gradle.kts                # plugin versions (AGP 8.1.0, Kotlin 1.9.0)
-├── settings.gradle.kts             # rootProject.name = "AIHelperCompanion"
+│       ├── main/java/com/aih/companion/
+│       │   ├── MainActivity.kt           # theme + AppNav
+│       │   ├── core/prefs/               # KeyValueStore, AppPrefs (SharedPreferences « aih_prefs »)
+│       │   ├── core/net/                 # Http (URL), Json (org.json), ApiResult/ApiRunner, AppNet (OkHttp)
+│       │   ├── core/auth/                # AuthApi (/api/health, /api/auth/me) + DTO
+│       │   ├── core/AppGraph.kt          # assemblage des dépendances
+│       │   ├── data/gallery/             # GalleryApi/GalleryRepository, DTO, filtres, URLs
+│       │   ├── feature/settings/         # écran Réglages
+│       │   ├── feature/gallery/          # grille, visionneuse, filtres, pull-to-refresh, partage
+│       │   ├── feature/chat|draw|monitor/ # onglets à venir
+│       │   ├── nav/                      # NavState (reduce pur), AppViewModel, AppNav
+│       │   └── ui/                       # thème Solarized, ImageLoader Coil, AuthAsyncImage
+│       ├── main/res/                     # thème, couleurs, réseau (cleartext), file_paths (partage)
+│       └── test/java/com/aih/companion/  # tests JVM (JUnit + MockWebServer)
+├── gradle/wrapper/                       # Gradle wrapper 8.10.2
+├── build.gradle.kts                      # versions des plugins (AGP 8.1.0, Kotlin 1.9.0)
+├── settings.gradle.kts                   # rootProject.name = "AIHelperCompanion"
 └── gradle.properties
 ```
+
+## Architecture notes
+
+- **Single module `:app`**, packages `core/`, `data/`, `feature/`, `nav/`, `ui/`.
+- **Aucune dépendance Android dans les dépôts** (hors `KeyValueStore`) : `AppPrefs`,
+  `GalleryApi`, `AuthApi` sont testables en JVM pur.
+- **Clients OkHttp partagés** (`AppNet`) : un client « normal » (connect 15 s /
+  read 30 s) et un client « stream » (readTimeout 0, pour le NDJSON du chat en P2).
+  L'intercepteur `Bearer` lit la clé à chaque requête.
+- **Coil sur le même client** (`AppImageLoader`) : sans l'en-tête Bearer les
+  vignettes `/api/media/<id>/thumbnail` répondraient 401. Cache disque Coil borné
+  à 256 Mo, pas de Room.
+- **Navigation par état** (pas de navigation-compose : Compose 1.5.0 est figé) —
+  `nav/NavState.kt` contient la réduction pure (`reduce`), testée en JVM.
+- **URL d'images relatives** : le serveur renvoie `/api/media/<id>/download`, le
+  préfixage par `base_url` est fait par `data/gallery/GalleryUrls.kt`.
+- **Pagination** : `total` = items après filtres, `total_all` = univers courant
+  hors filtres ; `has_more` est déduit (`page * limit < total`).
 
 ## Build
 
@@ -51,6 +93,9 @@ The versions are the ones already validated by the older test project
 | Kotlin            | 1.9.0   |
 | Compose compiler  | 1.5.0   |
 | Compose UI / Material3 | 1.5.0 / 1.1.2 |
+| OkHttp            | 4.12.0  |
+| Coil              | 2.4.0   |
+| MockWebServer (tests) | 4.12.0 |
 | compileSdk / targetSdk / minSdk | 34 / 34 / 24 |
 | JDK               | 17      |
 
@@ -76,5 +121,6 @@ Download the artifact from the Actions run page to install the test build
   public release.
 - The legacy test app lives at `/projects/AI-Helper/android` (`com.aih.preview`);
   it is **not** removed yet. This repository is its migration target.
-- Migration/retirement of the old module is still pending; so are chat, drawing
-  and monitoring screens.
+- Still to come: chat (P2), drawing (P3), monitoring (P4), Blobby/MCP tools (P5),
+  Direct/Auto transport (P6), album creation from a selection (P1b — the API call
+  `POST /api/albums` exists in `GalleryApi`, no UI yet).

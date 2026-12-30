@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chemins partageables via FileProvider : uniquement le dossier de partage
+     temporaire (cache) alimenté par « Partager » dans la visionneuse. -->
+<paths>
+    <cache-path name="share" path="share/" />
+    <files-path name="share_files" path="share/" />
+</paths>

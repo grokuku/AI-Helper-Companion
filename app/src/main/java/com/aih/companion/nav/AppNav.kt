@@ -1,0 +1,182 @@
+package com.aih.companion.nav
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.aih.companion.core.AppGraph
+import com.aih.companion.core.net.AppNet
+import com.aih.companion.core.net.errorText
+import com.aih.companion.feature.chat.ChatScreen
+import com.aih.companion.feature.draw.DrawScreen
+import com.aih.companion.feature.gallery.GalleryScreen
+import com.aih.companion.feature.gallery.GalleryViewModel
+import com.aih.companion.feature.gallery.PhotoViewerScreen
+import com.aih.companion.feature.gallery.ShareHelper
+import com.aih.companion.feature.monitor.MonitorScreen
+import com.aih.companion.feature.settings.SettingsScreen
+import kotlinx.coroutines.launch
+
+/**
+ * Racine de l'interface : garde d'entrée → Réglages → onglets.
+ *
+ * Navigation par ÉTAT (pas de navigation-compose : Compose 1.5.0 est figé et
+ * 4 onglets + un engrenage n'ont besoin ni de routes ni de deep links).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
+    val appVm: AppViewModel = remember { AppViewModel(app.prefs, AppNet.normal) }
+    val galleryVm: GalleryViewModel = remember { GalleryViewModel(app.galleryRepository()) }
+
+    val nav by appVm.nav.collectAsState()
+    val settings by appVm.settings.collectAsState()
+    val session by appVm.session.collectAsState()
+    val viewer by galleryVm.viewer.collectAsState()
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var shareBusy by remember { mutableStateOf(false) }
+    var shareMessage by remember { mutableStateOf<String?>(null) }
+
+    // 1) Vérification en cours : ni onglets ni Réglages.
+    if (nav.busy && !nav.showSettings) {
+        LoadingGate(modifier)
+        return
+    }
+
+    // 2) Écran de garde (config absente, 401, serveur injoignable) ou Réglages.
+    if (nav.showSettings || nav.settingsLocked) {
+        SettingsScreen(
+            settings = settings,
+            session = session,
+            locked = nav.settingsLocked,
+            onTest = { draft -> appVm.saveAndTest(draft) },
+            onClose = { appVm.closeSettings() },
+            modifier = modifier,
+        )
+        return
+    }
+
+    // 3) Visionneuse plein écran (remplace onglets et barres).
+    val selected = viewer
+    if (selected != null) {
+        PhotoViewerScreen(
+            item = selected,
+            baseUrl = settings.baseUrl,
+            busy = shareBusy,
+            message = shareMessage,
+            onClose = {
+                shareMessage = null
+                galleryVm.closeViewer()
+            },
+            onToggleFavorite = { galleryVm.toggleFavorite(selected) },
+            onTrash = { galleryVm.trash(selected) },
+            onRestore = { galleryVm.restore(selected) },
+            onShare = {
+                if (!shareBusy) {
+                    shareBusy = true
+                    shareMessage = null
+                    scope.launch {
+                        val result = ShareHelper.shareItem(
+                            context = context,
+                            repo = app.galleryRepository(),
+                            item = selected,
+                        )
+                        shareBusy = false
+                        if (!result.isOk) shareMessage = result.errorText()
+                    }
+                }
+            },
+            modifier = modifier,
+        )
+        return
+    }
+
+    // 4) Application : 4 onglets + engrenage Réglages.
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = { Text(nav.tab.label) },
+                actions = {
+                    IconButton(onClick = { appVm.openSettings() }) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Réglages")
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            if (nav.tabsVisible) {
+                NavigationBar {
+                    AppTab.values().forEach { tab ->
+                        NavigationBarItem(
+                            selected = nav.tab == tab,
+                            onClick = { appVm.selectTab(tab) },
+                            icon = { Icon(tabIcon(tab), contentDescription = tab.label) },
+                            label = { Text(tab.label) },
+                        )
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding)) {
+            when (nav.tab) {
+                AppTab.GALLERY -> GalleryScreen(vm = galleryVm, baseUrl = settings.baseUrl)
+                AppTab.CHAT -> ChatScreen()
+                AppTab.DRAW -> DrawScreen()
+                AppTab.MONITOR -> MonitorScreen()
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadingGate(modifier: Modifier = Modifier) {
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator()
+            Text(
+                text = "Connexion au serveur…",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+    }
+}
+
+private fun tabIcon(tab: AppTab): ImageVector = when (tab) {
+    AppTab.GALLERY -> Icons.Filled.PhotoLibrary
+    AppTab.CHAT -> Icons.Filled.Chat
+    AppTab.DRAW -> Icons.Filled.Brush
+    AppTab.MONITOR -> Icons.Filled.Speed
+}
