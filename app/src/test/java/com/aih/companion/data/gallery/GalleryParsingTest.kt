@@ -138,11 +138,15 @@ class GalleryParsingTest {
             hasWorkflow = true,
             hasPrompt = false,
         )
-        val params = filters.toQueryParams().toMap()
+        val pairs = filters.toQueryParams()
+        // Les filtres MULTI sont répétés (`?tags=a&tags=b`) : `toMap()` n'en garde
+        // qu'une valeur, on lit donc les paires brutes pour ces clés-là.
+        val params = pairs.toMap()
+        fun all(key: String): List<String> = pairs.filter { it.first == key }.map { it.second }
 
-        assertEquals("a/b", params["subfolders"])
+        assertEquals(listOf("", "a/b"), all("subfolders"))
         assertEquals(".png", params["formats"])
-        assertEquals("ciel", params["tags"])
+        assertEquals(listOf("ciel", "nuit"), all("tags"))
         assertEquals("all", params["tags_mode"])
         assertEquals("1", params["favorite"])
         assertEquals("chateau", params["q"])
@@ -152,7 +156,7 @@ class GalleryParsingTest {
         assertEquals("1", params["has_workflow"])
         assertEquals("0", params["has_prompt"])
         assertTrue("tags_mode=any est le défaut serveur : jamais envoyé", GalleryFilters(tags = listOf("x")).toQueryParams().toMap()["tags_mode"] == null)
-        assertEquals("le dossier racine est un paramètre vide", 2, filters.toQueryParams().count { it.first == "subfolders" })
+        assertEquals("le dossier racine est un paramètre vide", 2, all("subfolders").size)
     }
 
     @Test

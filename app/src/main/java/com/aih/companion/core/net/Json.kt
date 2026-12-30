@@ -31,7 +31,10 @@ object Json {
 
     fun strOrNull(obj: JSONObject, key: String): String? {
         if (!obj.has(key) || obj.isNull(key)) return null
-        return obj.optString(key, null)
+        // `optString(key, null)` compile mais déclenche un warning de type
+        // (le 2ᵉ paramètre est non-nul dans le contrat JSONObject) : la clé
+        // existe déjà, le défaut n'est jamais retourné.
+        return obj.optString(key, "")
     }
 
     fun int(obj: JSONObject, key: String, def: Int = 0): Int {

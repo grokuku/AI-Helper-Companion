@@ -147,6 +147,9 @@ private fun SectionTitle(text: String) {
     )
 }
 
+// FilterChip est expérimental en material3 1.1.2 : l'opt-in est requis dans
+// CHAQUE fonction qui l'utilise (l'annotation de GalleryFilterDialog ne couvre pas ici).
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun <T> ChipRows(
     items: List<T>,
