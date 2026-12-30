@@ -1,0 +1,29 @@
+# ── Gradle ────────────────────────────────────────────
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# ── Android SDK local (jamais committé : fourni par la machine / la CI) ──
+local.properties
+
+# ── Sorties de build ──────────────────────────────────
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+app/release/
+app/debug/
+captures/
+
+# ── Kotlin / Java ─────────────────────────────────────
+*.hprof
+.kotlin/
+
+# ── IDE ───────────────────────────────────────────────
+*.iml
+.idea/
+*.ipr
+*.iws
+.DS_Store
+*.log
