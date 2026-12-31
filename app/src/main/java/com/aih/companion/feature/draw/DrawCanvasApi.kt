@@ -23,15 +23,24 @@ data class DrawUpload(
 /**
  * Appels HTTP du dessin NATIF (bloquants → à exécuter sur un dispatcher IO).
  *
- * Le client reçu est [com.aih.companion.core.net.AppNet.pack] : AUCUN Bearer (la
- * clé de l'app ne sort jamais vers le pack ni ne circule sur une route publique)
- * et AUCUNE redirection suivie (un portail de connexion qui redirige vers sa
- * page de login n'est pas « le serveur répond »).
+ * Deux clients, et deux seulement :
+ *  - [client] = [com.aih.companion.core.net.AppNet.pack] : AUCUN Bearer (la clé
+ *    de l'app ne sort jamais vers le pack) et AUCUNE redirection suivie (un
+ *    portail de connexion qui redirige vers sa page de login n'est pas « le
+ *    serveur répond ») ;
+ *  - [relayClient] = [com.aih.companion.core.net.AppNet.normal] (Bearer de
+ *    l'app) : utilisé UNIQUEMENT pour `GET /api/comfy/draw-session/<jeton>`,
+ *    la route du RELAIS qui exige l'authentification et qui, elle seule, dit
+ *    quelle node est visée (cible + réglages).
  *
- * Les routes de dessin sont publiques par jeton, en direct comme derrière le
- * relais AI-Helper : le jeton est dans le CHEMIN, jamais dans la query.
+ * Les routes de dessin (`/draw/<jeton>…`) sont publiques par jeton, en direct
+ * comme derrière le relais AI-Helper : le jeton est dans le CHEMIN, jamais
+ * dans la query.
  */
-class DrawCanvasApi(private val client: OkHttpClient) {
+class DrawCanvasApi(
+    private val client: OkHttpClient,
+    private val relayClient: OkHttpClient = client,
+) {
 
     /**
      * Ouvre la session : `GET …/draw/<jeton>/image`.
@@ -71,27 +80,35 @@ class DrawCanvasApi(private val client: OkHttpClient) {
     }
 
     /**
-     * Lit la session : `GET /aih/draw-session/<jeton>` en direct (cible ET
-     * réglages de la node), `GET …/node-image/size` derrière le relais (la
-     * session n'y est pas exposée : on retombe sur la cible par défaut).
+     * Lit la session : cible + réglages de la node visée.
+     *
+     *  - DIRECT → `GET {base}/aih/draw-session/<jeton>` sur le pack (sans Bearer) ;
+     *  - RELAIS → `GET {base}/api/comfy/draw-session/<jeton>` sur AI-Helper (avec
+     *    le Bearer de l'app). C'est la VRAIE cible de la node : `/node-image/size`
+     *    ne répondait que la cible par défaut du serveur.
+     *
+     * REPLI (relais seulement) : si cette route échoue (serveur plus ancien,
+     * refus, réponse illisible), on retombe sur `…/node-image/size` — la taille
+     * est connue mais le MODE ne l'est pas (`null`) : l'app n'enverra alors
+     * aucun `resize_mode` et le pack gardera celui de sa node.
      */
     fun session(targets: DrawTargets): ApiResult<DrawSessionInfo> {
-        val sessionUrl = targets.sessionUrl
-        if (sessionUrl != null) {
-            return call(sessionUrl, ::buildGet) { raw ->
-                DrawTransport.parseSession(raw)
-                    ?.let { ApiResult.Ok(it) }
-                    ?: ApiResult.Failure("Réponse de session illisible")
-            }
+        val http = if (targets.relayed) relayClient else client
+        val session = call(http, targets.sessionUrl, ::buildGet) { raw ->
+            DrawTransport.parseSession(raw)
+                ?.let { ApiResult.Ok(it) }
+                ?: ApiResult.Failure("Réponse de session illisible")
         }
-        return call(targets.sizeUrl, ::buildGet) { raw ->
+        if (session.isOk || !targets.relayed) return session
+        return call(client, targets.sizeUrl, ::buildGet) { raw ->
             DrawTransport.parseSize(raw)
                 ?.let { (width, height) ->
                     ApiResult.Ok(
                         DrawSessionInfo(
                             width = width,
                             height = height,
-                            resizeMode = DrawResizeMode.LETTERBOX,
+                            // Mode INCONNU : le pack garde le sien.
+                            resizeMode = null,
                             settings = emptyMap(),
                         )
                     )
@@ -147,6 +164,7 @@ class DrawCanvasApi(private val client: OkHttpClient) {
     private fun buildGet(url: String): Request = Request.Builder().url(url).get().build()
 
     private inline fun <T> call(
+        http: OkHttpClient,
         url: String,
         build: (String) -> Request,
         crossinline parse: (String) -> ApiResult<T>,
@@ -156,7 +174,7 @@ class DrawCanvasApi(private val client: OkHttpClient) {
         } catch (e: IllegalArgumentException) {
             return ApiResult.Failure("URL du dessin invalide")
         }
-        return execute(client, request, parse)
+        return execute(http, request, parse)
     }
 
     private inline fun <T> execute(

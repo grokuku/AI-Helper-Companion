@@ -1,7 +1,19 @@
 package com.aih.companion.feature.draw
 
-/** Outil courant du canvas natif. */
-enum class DrawTool { PEN, ERASER }
+/**
+ * Outil courant du canvas natif : MAIN (déplacer/zoomer), CRAYON ou GOMME.
+ *
+ * La « main » n'est pas un tracé : c'est le mode DÉPLACEMENT ([DrawInputMode.PAN])
+ * — un seul sélecteur pour les trois, comme dans la barre d'outils.
+ */
+enum class DrawTool(val label: String) {
+    HAND("Déplacer"),
+    PEN("Crayon"),
+    ERASER("Gomme");
+
+    /** Vrai pour la main : les gestes déplacent/zooment au lieu de tracer. */
+    val pans: Boolean get() = this == HAND
+}
 
 /** Mode d'entrée du canvas : dessiner OU déplacer/zoomer la vue. */
 enum class DrawInputMode(val label: String) {
@@ -24,11 +36,31 @@ enum class DrawResizeMode(val wire: String, val label: String) {
             val text = raw?.trim().orEmpty()
             return entries.firstOrNull { it.wire.equals(text, ignoreCase = true) } ?: LETTERBOX
         }
+
+        /**
+         * Mode lu dans une réponse du pack, `null` s'il n'est PAS annoncé :
+         * l'app ne doit pas alors inventer un `resize_mode` (le pack garde
+         * celui de sa node).
+         */
+        fun fromWireOrNull(raw: String?): DrawResizeMode? {
+            val text = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.wire.equals(text, ignoreCase = true) }
+        }
     }
 }
 
-/** Panneau pliable de l'écran de dessin (tous REPLIÉS par défaut). */
-enum class DrawPanel { NONE, TOOLS, RESOLUTION }
+/**
+ * Overlay d'options de la barre d'outils basse (tous FERMÉS par défaut, un seul
+ * ouvert à la fois) :
+ *
+ *  - [TOOL] main / crayon / gomme ;
+ *  - [BRUSH] épaisseur du trait ;
+ *  - [COLOR] fenêtre couleur : couleur du TRAIT + couleur de FOND + transparence ;
+ *  - [SIZE] résolution du canvas + orientation.
+ *
+ * Ils s'affichent PAR-DESSUS le canvas et se referment dès que le choix est fait.
+ */
+enum class DrawPanel { NONE, TOOL, BRUSH, COLOR, SIZE }
 
 /**
  * Un point du tracé, NORMALISÉ (0..1) dans le repère du canvas.
@@ -110,7 +142,12 @@ data class DrawCanvasState(
     /** Taille du canvas de dessin (px) : c'est la taille du PNG envoyé. */
     val width: Int = 0,
     val height: Int = 0,
-    val resizeMode: DrawResizeMode = DrawResizeMode.LETTERBOX,
+    /**
+     * Mode de redimensionnement appliqué par le pack, `null` tant qu'il n'est
+     * pas CONNU (source muette sur le mode) : il n'est alors pas envoyé et le
+     * pack garde celui de sa node.
+     */
+    val resizeMode: DrawResizeMode? = null,
     /** Réglages de résolution de la node, relayés tels quels à l'envoi. */
     val settings: Map<String, String> = emptyMap(),
     // ── contenu ───────────────────────────────────────────────────────────
@@ -128,13 +165,19 @@ data class DrawCanvasState(
     val color: Int = DrawCanvas.DEFAULT_COLOR,
     val brush: Float = DrawCanvas.DEFAULT_BRUSH,
     /**
+     * Couleur de FOND du canvas (et du PNG envoyé quand il n'est pas transparent) :
+     * brun pastel clair [DrawCanvas.DEFAULT_PAPER_COLOR] par défaut. Le choix de
+     * l'utilisateur est enregistré dans les préférences et devient le défaut des
+     * sessions suivantes.
+     */
+    val paper: Int = DrawCanvas.DEFAULT_PAPER_COLOR,
+    /**
      * Vrai = le PNG envoyé garde un fond TRANSPARENT (l'alpha = le MASK de la
-     * node). Faux (défaut) = fond PLEIN [DrawCanvas.DEFAULT_PAPER_COLOR] :
-     * l'export a alors un alpha opaque (le damier n'est qu'un affichage).
+     * node). Faux (défaut) = fond PLEIN [paper] : l'export a alors un alpha
+     * opaque (le damier n'est qu'un affichage).
      */
     val transparent: Boolean = false,
     // ── vue ────────────────────────────────────────────────────────────────
-    val inputMode: DrawInputMode = DrawInputMode.DRAW,
     val zoom: Float = 1f,
     val panX: Float = 0f,
     val panY: Float = 0f,
@@ -153,6 +196,13 @@ data class DrawCanvasState(
     /** Vrai quand la taille du canvas est connue (canvas affichable). */
     val hasSize: Boolean get() = width > 0 && height > 0
 
+    /**
+     * Mode d'entrée DÉRIVÉ de l'outil : la main (déplacement/zoom) ou le tracé
+     * (crayon et gomme dessinent tous les deux).
+     */
+    val inputMode: DrawInputMode
+        get() = if (tool.pans) DrawInputMode.PAN else DrawInputMode.DRAW
+
     val canUndo: Boolean get() = past.isNotEmpty()
     val canRedo: Boolean get() = future.isNotEmpty()
 
@@ -166,7 +216,7 @@ data class DrawCanvasState(
 
 /** Constantes du dessin (bornes + valeurs par défaut). */
 object DrawCanvas {
-    /** Encre par défaut (#111111, comme la page du pack). */
+    /** Encre par défaut (#111111, comme le canvas du pack). */
     const val DEFAULT_COLOR: Int = 0xFF111111.toInt()
 
     /**
@@ -237,6 +287,20 @@ object DrawCanvas {
         0xFFD81B60.toInt(),
         0xFF6D4C41.toInt(),
     )
+
+    /**
+     * Fonds proposés dans la fenêtre « couleur » (ARGB). Le PREMIER est le défaut
+     * historique [DEFAULT_PAPER_COLOR] (brun pastel clair) ; suivent des tons
+     * neutres lisibles sous une encre sombre.
+     */
+    val PAPER_PALETTE: List<Int> = listOf(
+        DEFAULT_PAPER_COLOR,
+        0xFFFFFFFF.toInt(),
+        0xFFE3E7EB.toInt(),
+        0xFFF2E6C8.toInt(),
+        0xFFB9C6B0.toInt(),
+        0xFF141414.toInt(),
+    )
 }
 
 /** Évènements du canvas de dessin. */
@@ -248,7 +312,8 @@ sealed class DrawCanvasEvent {
     data class SessionReady(
         val width: Int,
         val height: Int,
-        val resizeMode: DrawResizeMode = DrawResizeMode.LETTERBOX,
+        /** `null` = mode inconnu (il ne sera pas envoyé : le pack garde le sien). */
+        val resizeMode: DrawResizeMode? = null,
         val settings: Map<String, String> = emptyMap(),
         val background: String? = null,
     ) : DrawCanvasEvent()
@@ -269,6 +334,9 @@ sealed class DrawCanvasEvent {
     data class SetBrush(val brush: Float) : DrawCanvasEvent()
     data class SetTransparent(val transparent: Boolean) : DrawCanvasEvent()
 
+    /** Couleur de FOND du canvas (et du PNG envoyé s'il n'est pas transparent). */
+    data class SetPaper(val color: Int) : DrawCanvasEvent()
+
     data class SetInputMode(val mode: DrawInputMode) : DrawCanvasEvent()
     data class SetView(val zoom: Float, val panX: Float, val panY: Float) : DrawCanvasEvent()
     object ResetView : DrawCanvasEvent()
@@ -276,6 +344,8 @@ sealed class DrawCanvasEvent {
     data class SetResizeMode(val mode: DrawResizeMode) : DrawCanvasEvent()
     data class SetCanvasSize(val width: Int, val height: Int) : DrawCanvasEvent()
 
+    /** Pivote le canvas : largeur ↔ hauteur (orientation portrait / paysage). */
+    object SwapOrientation : DrawCanvasEvent()
     data class ImageImported(val id: String) : DrawCanvasEvent()
     data class TogglePanel(val panel: DrawPanel) : DrawCanvasEvent()
 
@@ -306,6 +376,7 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
         tool = state.tool,
         color = state.color,
         brush = state.brush,
+        paper = state.paper,
         transparent = state.transparent,
         loading = true,
     )
@@ -407,7 +478,8 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
         )
     }
 
-    is DrawCanvasEvent.SelectTool -> state.copy(tool = event.tool)
+    // Choisir un outil (dans son overlay) REFERME l'overlay.
+    is DrawCanvasEvent.SelectTool -> state.copy(tool = event.tool, panel = DrawPanel.NONE)
 
     is DrawCanvasEvent.SelectColor -> state.copy(color = event.color, tool = DrawTool.PEN)
 
@@ -417,7 +489,12 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
 
     is DrawCanvasEvent.SetTransparent -> state.copy(transparent = event.transparent)
 
-    is DrawCanvasEvent.SetInputMode -> state.copy(inputMode = event.mode)
+    is DrawCanvasEvent.SetPaper -> state.copy(paper = event.color or 0xFF000000.toInt())
+
+    is DrawCanvasEvent.SetInputMode -> state.copy(
+        tool = if (event.mode == DrawInputMode.PAN) DrawTool.HAND else DrawTool.PEN,
+        panel = DrawPanel.NONE,
+    )
 
     is DrawCanvasEvent.SetView -> state.copy(
         zoom = event.zoom.coerceIn(DrawCanvasGeometry.ZOOM_MIN, DrawCanvasGeometry.ZOOM_MAX),
@@ -433,9 +510,26 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
         val width = clampCanvasSide(event.width)
         val height = clampCanvasSide(event.height)
         // Nouvelle résolution = nouveau canvas : la vue repart non zoomée
-        // (les traits sont normalisés, ils suivent sans être déformés).
-        state.copy(width = width, height = height, zoom = 1f, panX = 0f, panY = 0f)
+        // (les traits sont normalisés, ils suivent sans être déformés) et
+        // l'overlay « résolution » se referme (le choix est fait).
+        state.copy(
+            width = width,
+            height = height,
+            zoom = 1f,
+            panX = 0f,
+            panY = 0f,
+            panel = DrawPanel.NONE,
+        )
     }
+
+    is DrawCanvasEvent.SwapOrientation -> state.copy(
+        width = clampCanvasSide(state.height),
+        height = clampCanvasSide(state.width),
+        zoom = 1f,
+        panX = 0f,
+        panY = 0f,
+        panel = DrawPanel.NONE,
+    )
 
     is DrawCanvasEvent.ImageImported -> {
         val id = event.id.trim()

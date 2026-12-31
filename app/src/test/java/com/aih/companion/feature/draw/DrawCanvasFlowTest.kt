@@ -6,6 +6,8 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import com.aih.companion.core.prefs.AppPrefs
+import com.aih.companion.core.prefs.InMemoryKeyValueStore
 import com.aih.companion.core.prefs.TransportMode
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -52,6 +54,8 @@ class DrawCanvasFlowTest {
         private val imageBytes: ByteArray? = null,
         private val uploadCode: Int = 200,
         private val sizeBody: String = """{"width":800,"height":600}""",
+        /** Corps de `GET …/draw-session/<jeton>` ; `null` = route absente (404). */
+        private val sessionBody: String? = null,
     ) : Dispatcher() {
 
         val seen: MutableList<RecordedRequest> = Collections.synchronizedList(mutableListOf())
@@ -78,8 +82,12 @@ class DrawCanvasFlowTest {
 
                 path.contains("node-image/size") -> MockResponse().setResponseCode(200).setBody(sizeBody)
 
-                path.contains("draw-session/") -> MockResponse().setResponseCode(404)
-                    .setBody("""{"error":"session de dessin introuvable"}""")
+                path.contains("draw-session/") -> if (sessionBody != null) {
+                    MockResponse().setResponseCode(200).setBody(sessionBody)
+                } else {
+                    MockResponse().setResponseCode(404)
+                        .setBody("""{"error":"session de dessin introuvable"}""")
+                }
 
                 else -> MockResponse().setResponseCode(404).setBody("""{"error":"inconnu"}""")
             }
@@ -88,9 +96,19 @@ class DrawCanvasFlowTest {
         fun paths(): List<String> = seen.map { it.path.orEmpty() }
     }
 
-    private fun viewModel(dispatcher: Dispatcher): DrawCanvasViewModel {
+    private var serverStarted = false
+
+    private fun viewModel(
+        dispatcher: Dispatcher,
+        prefs: AppPrefs = AppPrefs(InMemoryKeyValueStore()),
+    ): DrawCanvasViewModel {
         server.dispatcher = dispatcher
-        server.start()
+        // Un seul serveur par test : le second view model (relance de l'app)
+        // réutilise celui déjà démarré.
+        if (!serverStarted) {
+            server.start()
+            serverStarted = true
+        }
         val api = DrawCanvasApi(
             OkHttpClient.Builder()
                 .connectTimeout(5, TimeUnit.SECONDS)
@@ -98,7 +116,7 @@ class DrawCanvasFlowTest {
                 .build()
         )
         // `decode = { null }` : BitmapFactory n'existe pas en test JVM.
-        return DrawCanvasViewModel(api = api, io = main, decode = { null })
+        return DrawCanvasViewModel(api = api, prefs = prefs, io = main, decode = { null })
     }
 
     private fun relayUrl(): String = server.url("/api/comfy/draw/tok123?l=fr").toString()
@@ -120,13 +138,84 @@ class DrawCanvasFlowTest {
         assertNull("aucune image dans la session ⇒ canvas vierge", state.background)
         assertFalse((state.outcome as DrawSessionOutcome.Ready).hasImage)
         assertEquals(
-            "l'image d'abord (elle CONNECTE la session), puis la cible",
+            "l'image d'abord (elle CONNECTE la session), puis la session relayée " +
+                "(refusée ici : repli sur la cible par défaut)",
             listOf(
                 "/api/comfy/draw/tok123/image",
+                "/api/comfy/draw-session/tok123",
                 "/api/comfy/draw/tok123/node-image/size",
             ),
             pack.paths(),
         )
+    }
+
+    @Test
+    fun en_relais_la_session_de_la_node_donne_la_cible_et_les_reglages() {
+        // Route `/api/comfy/draw-session/<jeton>` du relais : elle dit la VRAIE
+        // cible de la node (640×480) et ses réglages — pas la cible par défaut
+        // de `/node-image/size` (800×600 ici).
+        val pack = FakePack(
+            sessionBody = """{"width":640,"height":480,"mode":"crop","state":"connected",
+                "settings":{"model_type":"Megapixels","megapixels":1.0,"multiple_of":64}}""",
+        )
+        val vm = viewModel(pack)
+
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+
+        val state = vm.state.value
+        assertEquals("la cible de la node, pas le défaut du serveur", 640, state.width)
+        assertEquals(480, state.height)
+        assertEquals(640, state.targetWidth)
+        assertEquals(DrawResizeMode.CROP, state.resizeMode)
+        assertEquals("Megapixels", state.settings["model_type"])
+        assertEquals(
+            "aucun appel à /node-image/size quand la session répond",
+            listOf("/api/comfy/draw/tok123/image", "/api/comfy/draw-session/tok123"),
+            pack.paths(),
+        )
+    }
+
+    @Test
+    fun en_relais_sans_session_l_envoi_ne_renvoie_aucun_resize_mode() {
+        // Repli (route de session absente) : le MODE est inconnu. L'app ne doit
+        // pas envoyer de `resize_mode` — le pack garderait sinon son widget
+        // écrasé par un « letterbox » inventé.
+        val pack = FakePack()
+        val vm = viewModel(pack)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+        assertNull("mode inconnu", vm.state.value.resizeMode)
+        assertTrue(vm.state.value.hasSize)
+
+        vm.strokeStart(DrawPoint(0.2f, 0.2f))
+        vm.strokeMove(DrawPoint(0.5f, 0.5f))
+        vm.strokeEnd()
+        vm.send { byteArrayOf(1, 2, 3, 4) }
+        scheduler.advanceUntilIdle()
+
+        assertEquals("envoi accepté", DRAW_SENT_NOTICE, vm.state.value.notice)
+        val post = pack.seen.last { it.method == "POST" }
+        val body = post.body.clone().readUtf8()
+        assertTrue("le PNG part", body.contains("name=\"data\""))
+        assertFalse("AUCUN resize_mode quand il est inconnu", body.contains("resize_mode"))
+    }
+
+    @Test
+    fun un_resize_mode_choisi_par_l_utilisateur_est_bien_envoye() {
+        val pack = FakePack()
+        val vm = viewModel(pack)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+
+        vm.setResizeMode(DrawResizeMode.SCALE)
+        vm.strokeStart(DrawPoint(0.2f, 0.2f))
+        vm.strokeEnd()
+        vm.send { byteArrayOf(1, 2, 3) }
+        scheduler.advanceUntilIdle()
+
+        val body = pack.seen.last { it.method == "POST" }.body.clone().readUtf8()
+        assertTrue("le choix explicite part", body.contains("name=\"resize_mode\"") && body.contains("scale"))
     }
 
     @Test
@@ -378,7 +467,12 @@ class DrawCanvasFlowTest {
                         .readTimeout(5, TimeUnit.SECONDS)
                         .build()
                 )
-                val vm = DrawCanvasViewModel(api = api, io = main, decode = { null })
+                val vm = DrawCanvasViewModel(
+                    api = api,
+                    prefs = AppPrefs(InMemoryKeyValueStore()),
+                    io = main,
+                    decode = { null },
+                )
                 vm.open(resolution.url)
                 scheduler.advanceUntilIdle()
                 assertTrue("$mode : session chargée (${vm.state.value.outcome})", vm.state.value.hasSize)
@@ -392,6 +486,94 @@ class DrawCanvasFlowTest {
                 server.shutdown()
             }
         }
+    }
+
+    // ── fond du canvas : préférence enregistrée, relue et appliquée ─────────
+
+    @Test
+    fun le_fond_choisi_est_enregistre_puis_applique_a_l_ouverture_suivante() {
+        val store = InMemoryKeyValueStore()
+        val prefs = AppPrefs(store)
+        val pack = FakePack()
+        val vm = viewModel(pack, prefs)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+
+        // Défaut historique : brun pastel clair, fond plein.
+        assertEquals(DrawCanvas.DEFAULT_PAPER_COLOR, vm.state.value.paper)
+        assertFalse(vm.state.value.transparent)
+
+        // Fenêtre « couleur » : on choisit un fond, puis « fond transparent ».
+        vm.selectPaper(0xFF1E88E5.toInt())
+        vm.setTransparent(true)
+        assertEquals(0xFF1E88E5.toInt(), vm.state.value.paper)
+        assertTrue(vm.state.value.transparent)
+        assertEquals("écrit dans les préférences", 0xFF1E88E5.toInt(), prefs.getDrawPaperColor())
+        assertTrue("écrit dans les préférences", prefs.getDrawPaperTransparent())
+
+        // Nouveau view model (= relance de l'app) : la préférence est RELUE et
+        // appliquée au démarrage du canvas, avant même l'ouverture de session.
+        val reopened = viewModel(pack, AppPrefs(store))
+        assertEquals(0xFF1E88E5.toInt(), reopened.state.value.paper)
+        assertTrue(reopened.state.value.transparent)
+
+        // … et elle survit à une nouvelle session de dessin (SessionStarted).
+        reopened.open(relayUrl())
+        scheduler.advanceUntilIdle()
+        assertTrue(reopened.state.value.hasSize)
+        assertEquals(0xFF1E88E5.toInt(), reopened.state.value.paper)
+        assertTrue(reopened.state.value.transparent)
+    }
+
+    @Test
+    fun un_fond_enregistre_invalide_retombe_sur_le_brun_pastel_par_defaut() {
+        val store = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_DRAW_PAPER to "pas-une-couleur"))
+        val pack = FakePack()
+        val vm = viewModel(pack, AppPrefs(store))
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+
+        assertTrue(vm.state.value.hasSize)
+        assertEquals(DrawCanvas.DEFAULT_PAPER_COLOR, vm.state.value.paper)
+        assertFalse("toujours un fond plein par défaut", vm.state.value.transparent)
+    }
+
+    // ── zoom de la barre de titre / double-tap ──────────────────────────────
+
+    @Test
+    fun le_zoom_du_titre_bascule_entre_image_entiere_et_zoom_100() {
+        val pack = FakePack()
+        val vm = viewModel(pack)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+        vm.setViewport(1000, 2000)
+
+        assertEquals(1f, vm.state.value.zoom, 0.0001f)
+        // Canvas 800×600 dans un viewport 1000×2000 : le fit est à 1,25 (l'image
+        // est DÉJÀ plus grande que 1:1) → le 100 % littéral serait sous ZOOM_MIN,
+        // la bascule grossit donc ×2.
+        vm.toggleZoomCenter()
+        assertEquals(2f, vm.state.value.zoom, 0.0001f)
+
+        vm.toggleZoomCenter()
+        assertEquals("retour à l'image entière", 1f, vm.state.value.zoom, 0.0001f)
+        assertEquals(0f, vm.state.value.panX, 0.0001f)
+        assertEquals(0f, vm.state.value.panY, 0.0001f)
+
+    }
+
+    @Test
+    fun le_zoom_est_sans_effet_avant_la_premiere_mesure_du_canvas() {
+        // Aucun viewport connu (l'écran n'a pas encore mesuré le canvas) : la
+        // bascule ne peut pas ancrer le zoom, elle ne fait donc rien.
+        val pack = FakePack()
+        val vm = viewModel(pack)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+        vm.toggleZoomAt(10f, 10f)
+        assertEquals(1f, vm.state.value.zoom, 0.0001f)
+        vm.toggleZoomCenter()
+        assertEquals(1f, vm.state.value.zoom, 0.0001f)
     }
 
     @Test

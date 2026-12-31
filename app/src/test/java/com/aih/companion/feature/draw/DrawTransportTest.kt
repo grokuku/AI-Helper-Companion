@@ -30,7 +30,11 @@ class DrawTransportTest {
             "http://192.168.1.100:5000/api/comfy/draw/tok123/image",
             targets.imageUrl,
         )
-        assertNull("la session n'est pas exposée par le relais", targets.sessionUrl)
+        assertEquals(
+            "la session passe par la route du RELAIS (Bearer de l'app)",
+            "http://192.168.1.100:5000/api/comfy/draw-session/tok123",
+            targets.sessionUrl,
+        )
     }
 
     @Test
@@ -55,7 +59,7 @@ class DrawTransportTest {
         }
         // Le jeton est dans le chemin de l'ENVOI et de l'IMAGE (les deux modes) ;
         // la cible directe (`/aih/node-image/size`) est une route neutre sans jeton.
-        for (candidate in listOf(relais.uploadUrl, relais.imageUrl, relais.sizeUrl, pack.uploadUrl, pack.imageUrl, pack.sessionUrl!!)) {
+        for (candidate in listOf(relais.uploadUrl, relais.imageUrl, relais.sizeUrl, pack.uploadUrl, pack.imageUrl, pack.sessionUrl, relais.sessionUrl)) {
             assertTrue(candidate, candidate.endsWith("/tok123") || candidate.contains("/tok123/"))
         }
         assertEquals(relais.sizeUrl, "http://192.168.1.100:5000/api/comfy/draw/tok123/node-image/size")
@@ -84,6 +88,11 @@ class DrawTransportTest {
         assertEquals(
             "https://hote.tld/aih-relay/api/comfy/draw/tok123/node-image/size",
             targets.sizeUrl,
+        )
+        assertEquals(
+            "la route de session du relais suit aussi le préfixe",
+            "https://hote.tld/aih-relay/api/comfy/draw-session/tok123",
+            targets.sessionUrl,
         )
     }
 
@@ -130,11 +139,24 @@ class DrawTransportTest {
     }
 
     @Test
-    fun un_mode_inconnu_retombe_sur_letterbox() {
+    fun un_mode_inconnu_n_est_pas_invente() {
         val info = DrawTransport.parseSession("""{"width":10,"height":10,"mode":"bogus"}""")!!
-        assertEquals(DrawResizeMode.LETTERBOX, info.resizeMode)
+        assertNull("mode illisible ⇒ inconnu (aucun resize_mode envoyé)", info.resizeMode)
+        // `fromWire` reste le repli d'AFFICHAGE (letterbox) ; `fromWireOrNull` dit la vérité.
         assertEquals(DrawResizeMode.LETTERBOX, DrawResizeMode.fromWire(null))
+        assertEquals(DrawResizeMode.LETTERBOX, DrawResizeMode.fromWire("bogus"))
         assertEquals(DrawResizeMode.SCALE, DrawResizeMode.fromWire("SCALE"))
+    }
+
+    @Test
+    fun un_mode_absent_de_la_reponse_reste_INCONNU() {
+        // Le pack n'a pas dit son mode : l'app ne doit pas en inventer un
+        // (elle écraserait le widget de la node en envoyant « letterbox »).
+        val info = DrawTransport.parseSession("""{"width":10,"height":10}""")!!
+        assertNull("mode non annoncé ⇒ inconnu", info.resizeMode)
+        assertNull(DrawResizeMode.fromWireOrNull(null))
+        assertNull(DrawResizeMode.fromWireOrNull("bogus"))
+        assertEquals(DrawResizeMode.CROP, DrawResizeMode.fromWireOrNull("CROP"))
     }
 
     // ── multipart ──────────────────────────────────────────────────────────
@@ -177,5 +199,17 @@ class DrawTransportTest {
             mapOf("model_type" to "  ", "megapixels" to ""),
         )
         assertEquals(listOf("resize_mode" to "scale"), blanks)
+    }
+
+    @Test
+    fun un_mode_INCONNU_n_envoie_aucun_resize_mode() {
+        // Relais sans session lisible : la taille est connue, le mode NON. Le
+        // champ est omis (le pack garde celui de sa node) ; les réglages connus
+        // partent quand même.
+        assertEquals(emptyList<Pair<String, String>>(), DrawTransport.multipartFields(null, emptyMap()))
+        assertEquals(
+            listOf("model_type" to "Megapixels", "megapixels" to "1"),
+            DrawTransport.multipartFields(null, mapOf("model_type" to "Megapixels", "megapixels" to "1")),
+        )
     }
 }

@@ -47,12 +47,12 @@ class DrawResolveFlowTest {
     // ── résolution ─────────────────────────────────────────────────────────
 
     @Test
-    fun ouvrir_un_lien_de_relais_passe_par_la_resolution_avant_la_webview() {
+    fun ouvrir_un_lien_de_relais_passe_par_la_resolution_avant_le_canvas() {
         val state = opening()
         assertEquals(DrawStatus.RESOLVING, state.status)
         assertTrue(state.resolving)
-        assertNull("la WebView n'est PAS encore ouverte", state.url)
-        assertFalse("aucun faux timeout : pas de chien de garde sans WebView", state.webVisible)
+        assertNull("la session n'est PAS encore ouverte", state.url)
+        assertFalse("aucun faux timeout : pas de chien de garde sans session ouverte", state.canvasVisible)
         assertFalse("l'écran de saisie reste masqué pendant la sonde", state.linkEntryVisible)
         assertEquals("le lien du QR est gardé pour le repli", relayLink, state.relayUrl)
         assertEquals(relayLink, state.lastUrl)
@@ -68,7 +68,7 @@ class DrawResolveFlowTest {
         assertEquals(direct, state.url)
         assertEquals(direct, state.directUrl)
         assertNull("pas de repli vers un relais que le QR ne donne pas", state.relayUrl)
-        assertTrue(state.webVisible)
+        assertTrue(state.canvasVisible)
     }
 
     @Test
@@ -83,7 +83,7 @@ class DrawResolveFlowTest {
         assertEquals(directPage, state.directUrl)
         assertEquals("relais gardé en réserve", relayLink, state.relayUrl)
         assertNull(state.notice)
-        assertTrue(state.webVisible)
+        assertTrue(state.canvasVisible)
     }
 
     @Test
@@ -132,20 +132,20 @@ class DrawResolveFlowTest {
         val failed = reduceDraw(switched, DrawEvent.PageNetworkError())
         assertEquals(DrawStatus.ERROR, failed.status)
         assertTrue(failed.message!!.contains("injoignable"))
-        assertFalse(failed.webVisible)
+        assertFalse(failed.canvasVisible)
     }
 
     @Test
-    fun le_chien_de_garde_et_le_refus_tls_sur_le_direct_basculent_aussi() {
+    fun le_chien_de_garde_et_le_reseau_coupe_sur_le_direct_basculent_aussi() {
         val timeout = reduceDraw(directLoading(), DrawEvent.PageTimeout)
         assertEquals(DrawMode.RELAY, timeout.mode)
         assertEquals(relayLink, timeout.url)
         assertEquals(DrawNotice.FALLBACK_RELAY, timeout.notice)
 
-        val tls = reduceDraw(directLoading(), DrawEvent.PageSslError)
-        assertEquals(DrawMode.RELAY, tls.mode)
-        assertEquals(relayLink, tls.url)
-        assertEquals(DrawNotice.FALLBACK_RELAY, tls.notice)
+        val offline = reduceDraw(directLoading(), DrawEvent.PageNetworkError("certificat refusé"))
+        assertEquals(DrawMode.RELAY, offline.mode)
+        assertEquals(relayLink, offline.url)
+        assertEquals(DrawNotice.FALLBACK_RELAY, offline.notice)
     }
 
     @Test

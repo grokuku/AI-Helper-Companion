@@ -9,8 +9,8 @@ drawing / image generation, gallery browsing and resource monitoring.
 > + transport mode), connection check (`/api/health` then `/api/auth/me`), the
 > gallery (`/api/media`), the chat tab (streaming NDJSON on
 > `/api/keywords/llm-process/stream`, read-only browser history, Blobby memory
-> counter) and the drawing tab (AIH Phone Canvas QR → embedded WebView) are
-> wired. Monitoring is a placeholder waiting for P4.
+> counter) and the drawing tab (AIHImageCanvas QR → native Compose drawing
+> canvas) are wired. Monitoring is a placeholder waiting for P4.
 
 ## What the app does today
 
@@ -24,15 +24,20 @@ drawing / image generation, gallery browsing and resource monitoring.
   status actifs/corbeille) fed by `/api/media/folders|formats|tags`, sort menu,
   full-screen viewer (512 px thumbnail then `/download`, pinch-zoom + pan) with
   favourite / trash / restore / share (FileProvider) / info actions.
-- **Dessin** — the ComfyUI node *AIH Phone Canvas* shows a QR code pointing to its
-  drawing page (`/api/comfy/draw/<token>` through AI-Helper, or `/aih/draw/<token>`
-  served by the pack). The tab scans that QR code (zxing-android-embedded, runtime
-  CAMERA permission) or accepts a pasted link, validates it (http/https + drawing
-  path + token), then opens the page in an embedded WebView (JS + DOM storage,
-  file chooser for image import): canvas, brush, eraser, colours, thickness,
-  resolution settings and the **Envoyer** button (`POST` of the PNG → the node is
-  updated). States: no link, loading, network error, expired link (`410`), back
-  (WebView history then link entry); the last link is remembered for quick reopen.
+- **Dessin** — the ComfyUI node *AIHImageCanvas* (button « Dessiner sur le
+  téléphone ») shows a QR code carrying the session token
+  (`/api/comfy/draw/<token>` through AI-Helper, or `/aih/draw/<token>` on the
+  pack). The tab scans that QR code (zxing-android-embedded, runtime CAMERA
+  permission) or accepts a pasted link, validates it (http/https + drawing path
+  + token), resolves the mode (direct on the LAN or relay), then opens a
+  **native Compose drawing canvas** (no WebView): brush, eraser, colours,
+  background + transparency, thickness, resolution/orientation, image import,
+  pan/zoom and the **Envoyer** button (`POST` of the PNG → the node is updated;
+  a session accepts several sends). The target size and the node's resolution
+  settings are read from the session (`/aih/draw-session/<token>` in direct mode,
+  `/api/comfy/draw-session/<token>` — Bearer — through the relay). States: no
+  link, resolving, loading, network error, expired link (`410`), back to link
+  entry; the last link is remembered for quick reopen.
 - **Chat** — conversation with the companion, streamed NDJSON (`delta` chunks fill
   an assistant bubble live, `keepalive` ignored, `done` replaces the accumulated text,
   `error` becomes an error bubble). **Stop** cancels the HTTP call itself (a blocking
@@ -67,7 +72,7 @@ drawing / image generation, gallery browsing and resource monitoring.
 │       │   ├── feature/gallery/          # grille, visionneuse, filtres, pull-to-refresh, partage
 │       │   ├── feature/chat/             # ChatState (reduce pur), ChatViewModel, ChatScreen
 │       │   ├── feature/monitor/          # onglet à venir (P4)
-│       │   ├── feature/draw/             # DrawLink (validation), DrawState (reduce), DrawViewModel, DrawScreen (scan + WebView)
+│       │   ├── feature/draw/             # DrawLink (validation), DrawState (reduce), DrawViewModel, DrawScreen (scan), DrawCanvas* (canvas natif Compose)
 │       │   ├── nav/                      # NavState (reduce pur), AppViewModel, AppNav
 │       │   └── ui/                       # thème Solarized, ImageLoader Coil, AuthAsyncImage
 │       ├── main/res/                     # thème, couleurs, réseau (cleartext), file_paths (partage)

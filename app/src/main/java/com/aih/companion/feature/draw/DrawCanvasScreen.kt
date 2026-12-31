@@ -13,39 +13,29 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.AutoFixNormal
-import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.CenterFocusStrong
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -60,26 +50,40 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.aih.companion.ui.HolafIcons
 import java.io.ByteArrayOutputStream
-import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Écran de dessin NATIF (aucune WebView) : canvas Compose, gestes au doigt,
- * pinceau/gomme/palette/épaisseur, annuler/rétablir/effacer, import d'image,
- * mode Dessin ↔ Déplacer-Zoom, panneaux pliables (repliés par défaut) et envoi
- * du PNG vers le pack (direct) ou le relais AI-Helper.
+ * pinceau/gomme/main, palette, épaisseur, annuler/rétablir/effacer, import
+ * d'image, mode Dessin ↔ Déplacer-Zoom et envoi du PNG vers le pack (direct) ou
+ * le relais AI-Helper.
+ *
+ * DISPOSITION COMPACTE (le canvas occupe l'essentiel de l'écran) :
+ *
+ *  - le TITRE (barre de titre de l'app) porte le zoom et l'Envoi en icônes ;
+ *  - le CANVAS occupe tout l'espace restant, options PAR-DESSUS l'image ;
+ *  - une BARRE D'OUTILS BASSE d'une rangée d'icônes (aucun texte) : outil
+ *    courant (main / crayon / gomme) · épaisseur · couleur (fenêtre : trait +
+ *    fond + transparence) · résolution + orientation, puis annuler / rétablir
+ *    à droite.
  *
  * Le canvas est AJUSTÉ au viewport (« contain ») : il tient entièrement à
  * l'écran, en portrait comme en paysage, sans déborder. Zoomer agrandit autour
- * du point touché et les coordonnées du doigt sont converties par la
- * géométrie inverse ([DrawCanvasGeometry]) : le tracé tombe toujours au bon
- * endroit, même zoomé.
+ * du point touché et les coordonnées du doigt sont converties par la géométrie
+ * inverse ([DrawCanvasGeometry]) : le tracé tombe toujours au bon endroit, même
+ * zoomé. En mode « main », un DOUBLE TAP bascule entre l'image entière (fit) et
+ * le zoom 100 %, ancré sur le point touché.
  *
  * @param onSessionReady session chargée (cible + image de départ) → l'onglet
  *   Dessin passe en « prêt ».
@@ -139,21 +143,12 @@ fun DrawCanvasScreen(
     val canvasSizeState = rememberUpdatedState(IntSize(state.width, state.height))
 
     Column(modifier = modifier.fillMaxSize()) {
-        DrawCanvasToolbar(
-            state = state,
-            onToggleMode = vm::toggleInputMode,
-            onResetView = vm::resetView,
-            onToggleTools = { vm.togglePanel(DrawPanel.TOOLS) },
-            onToggleResolution = { vm.togglePanel(DrawPanel.RESOLUTION) },
-            onSend = { vm.send { DrawCanvasRender.exportPng(state, images) } },
-        )
-
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 // Le canvas zoomé déborde de son cadre : on coupe (jamais par-dessus
-                // la barre d'outils ni les panneaux).
+                // la barre d'outils ni les overlays).
                 .clipToBounds()
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
@@ -174,7 +169,13 @@ fun DrawCanvasScreen(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .onSizeChanged { viewport = it }
+                        .onSizeChanged { size ->
+                            viewport = size
+                            // Le zoom (double-tap, bouton du titre) est ancré sur
+                            // un point ÉCRAN : le view model doit connaître la taille.
+                            vm.setViewport(size.width, size.height)
+                        }
+                        // 1) Tracé (crayon / gomme) OU déplacement-zoom (main).
                         .pointerInput(state.inputMode) {
                             if (state.inputMode == DrawInputMode.DRAW) {
                                 awaitEachGesture {
@@ -230,6 +231,46 @@ fun DrawCanvasScreen(
                                     )
                                 }
                             }
+                        }
+                        // 2) DOUBLE TAP en mode « main » : fit ↔ 100 % ancré sur le
+                        //    point touché. Détecteur OBSERVATEUR (il ne consomme
+                        //    aucun évènement) : le pincement/glissement ci-dessus
+                        //    garde la main sur le geste.
+                        .pointerInput(state.inputMode) {
+                            if (state.inputMode != DrawInputMode.PAN) return@pointerInput
+                            var lastTapTime = 0L
+                            var lastTapX = 0f
+                            var lastTapY = 0f
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var isTap = true
+                                var upTime = down.uptimeMillis
+                                var pressed = true
+                                while (pressed) {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.size > 1) isTap = false
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if ((change.position - down.position).getDistance() >
+                                        viewConfiguration.touchSlop
+                                    ) {
+                                        isTap = false
+                                    }
+                                    pressed = change.pressed
+                                    upTime = change.uptimeMillis
+                                }
+                                if (!isTap) return@awaitEachGesture
+                                val elapsed = upTime - lastTapTime
+                                val near = abs(down.position.x - lastTapX) <= DOUBLE_TAP_SLOP_PX &&
+                                    abs(down.position.y - lastTapY) <= DOUBLE_TAP_SLOP_PX
+                                if (lastTapTime > 0L && elapsed in 0..viewConfiguration.doubleTapTimeoutMillis && near) {
+                                    lastTapTime = 0L
+                                    vm.toggleZoomAt(down.position.x, down.position.y)
+                                } else {
+                                    lastTapTime = upTime
+                                    lastTapX = down.position.x
+                                    lastTapY = down.position.y
+                                }
+                            }
                         },
                 ) {
                     if (!state.hasSize) return@Canvas
@@ -241,14 +282,72 @@ fun DrawCanvasScreen(
                     native.scale(placement.scale, placement.scale)
                     // « Fond transparent » : le DAMIER occupe la place du papier et
                     // reste visible là où le dessin est transparent (la gomme
-                    // n'efface que le calque d'encre). Sinon : fond PLEIN brun
-                    // pastel clair, identique à l'export PNG.
+                    // n'efface que le calque d'encre). Sinon : fond PLEIN
+                    // [DrawCanvasState.paper] (brun pastel #E6D5BC par défaut),
+                    // identique à l'export PNG.
                     if (state.transparent) {
                         DrawCanvasRender.drawCheckerboard(native, state.width, state.height)
                     }
                     DrawCanvasRender.render(native, state, images, paper = !state.transparent)
                     native.restoreToCount(save)
                 }
+            }
+
+            // Options de l'outil : PAR-DESSUS l'image, refermées dès que le choix
+            // est fait (ou par un appui à côté).
+            val overlay = state.panel
+            if (state.hasSize && overlay in OVERLAYS_OVER_IMAGE) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { vm.togglePanel(overlay) },
+                        )
+                )
+                when (overlay) {
+                    DrawPanel.TOOL -> DrawToolOverlay(
+                        state = state,
+                        onTool = vm::selectTool,
+                        onImport = {
+                            vm.togglePanel(DrawPanel.TOOL)
+                            picker.launch("image/*")
+                        },
+                        onClear = {
+                            vm.togglePanel(DrawPanel.TOOL)
+                            vm.clear()
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+
+                    DrawPanel.BRUSH -> DrawBrushOverlay(
+                        state = state,
+                        onBrush = vm::setBrush,
+                        onDone = { vm.togglePanel(DrawPanel.BRUSH) },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+
+                    DrawPanel.SIZE -> DrawSizeOverlay(
+                        state = state,
+                        onSize = vm::setCanvasSize,
+                        onSwap = vm::swapOrientation,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+
+                    else -> Unit
+                }
+            }
+
+            // Fenêtre « couleur » : couleur du TRAIT, couleur du FOND, transparence.
+            if (state.hasSize && state.panel == DrawPanel.COLOR) {
+                DrawColorDialog(
+                    state = state,
+                    onColor = vm::selectColor,
+                    onPaper = vm::selectPaper,
+                    onTransparent = vm::setTransparent,
+                    onClose = { vm.togglePanel(DrawPanel.COLOR) },
+                )
             }
 
             // Message : erreur (rouge) ou succès discret (« envoyé »).
@@ -278,240 +377,210 @@ fun DrawCanvasScreen(
             }
         }
 
-        when (state.panel) {
-            DrawPanel.TOOLS -> DrawToolsPanel(
-                state = state,
-                onTool = vm::selectTool,
-                onColor = vm::selectColor,
-                onBrush = vm::setBrush,
-                onTransparent = vm::setTransparent,
-                onUndo = vm::undo,
-                onRedo = vm::redo,
-                onClear = vm::clear,
-                onImport = { picker.launch("image/*") },
-            )
-
-            DrawPanel.RESOLUTION -> DrawResolutionPanel(
-                state = state,
-                onSize = vm::setCanvasSize,
-                onResizeMode = vm::setResizeMode,
-            )
-
-            DrawPanel.NONE -> Unit
-        }
+        DrawBottomBar(
+            state = state,
+            onTool = { vm.togglePanel(DrawPanel.TOOL) },
+            onBrush = { vm.togglePanel(DrawPanel.BRUSH) },
+            onColor = { vm.togglePanel(DrawPanel.COLOR) },
+            onSize = { vm.togglePanel(DrawPanel.SIZE) },
+            onUndo = vm::undo,
+            onRedo = vm::redo,
+        )
     }
 }
 
-/** Barre d'outils : mode, recentrage, zoom, panneaux pliables, envoi. */
+/** Décalage maximal (px) entre les deux appuis d'un double-tap. */
+private const val DOUBLE_TAP_SLOP_PX = 48f
+
+/** Overlays affichés PAR-DESSUS l'image (la fenêtre couleur est une Dialog). */
+private val OVERLAYS_OVER_IMAGE = setOf(DrawPanel.TOOL, DrawPanel.BRUSH, DrawPanel.SIZE)
+
+/**
+ * Barre d'outils BASSE : une seule rangée d'icônes (aucun texte), 48 dp.
+ *
+ * Un bouton par outil, qui ouvre ses options en overlay sur l'image :
+ * 1) outil courant (main / crayon / gomme) · 2) épaisseur · 3) couleur (fenêtre
+ * trait + fond + transparence) · 4) résolution + orientation. À DROITE :
+ * annuler puis rétablir.
+ */
 @Composable
-private fun DrawCanvasToolbar(
+private fun DrawBottomBar(
     state: DrawCanvasState,
-    onToggleMode: () -> Unit,
-    onResetView: () -> Unit,
-    onToggleTools: () -> Unit,
-    onToggleResolution: () -> Unit,
-    onSend: () -> Unit,
+    onTool: () -> Unit,
+    onBrush: () -> Unit,
+    onColor: () -> Unit,
+    onSize: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(modifier = modifier.fillMaxWidth(), tonalElevation = 2.dp) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onToggleMode) {
-                    Icon(
-                        imageVector = if (state.inputMode == DrawInputMode.DRAW) {
-                            Icons.Filled.Brush
-                        } else {
-                            Icons.Filled.PanTool
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(state.inputMode.label, modifier = Modifier.padding(start = 6.dp))
-                }
-                IconButton(onClick = onResetView) {
-                    Icon(
-                        imageVector = Icons.Filled.CenterFocusStrong,
-                        contentDescription = "Recentrer",
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                Text(
-                    text = String.format(Locale.ROOT, "×%.1f", state.zoom),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 4.dp),
+            BarIcon(
+                icon = toolIcon(state.tool),
+                label = state.tool.label,
+                selected = state.panel == DrawPanel.TOOL,
+                onClick = onTool,
+            )
+            BarIcon(
+                icon = HolafIcons.LineWeight,
+                label = "Épaisseur",
+                selected = state.panel == DrawPanel.BRUSH,
+                onClick = onBrush,
+            )
+            BarIcon(
+                icon = HolafIcons.Palette,
+                label = "Couleur du trait et du fond",
+                selected = state.panel == DrawPanel.COLOR,
+                // Pastille de la couleur de TRAIT courante : la teinter directement
+                // rendrait l'icône invisible sur fond sombre avec l'encre par défaut
+                // (#111111).
+                badge = Color(state.color),
+                onClick = onColor,
+            )
+            BarIcon(
+                icon = HolafIcons.Maximize,
+                label = "Résolution et orientation",
+                selected = state.panel == DrawPanel.SIZE,
+                onClick = onSize,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            BarIcon(
+                icon = HolafIcons.Undo2,
+                label = "Annuler",
+                enabled = state.canUndo,
+                onClick = onUndo,
+            )
+            BarIcon(
+                icon = HolafIcons.Redo2,
+                label = "Rétablir",
+                enabled = state.canRedo,
+                onClick = onRedo,
+            )
+        }
+    }
+}
+
+/** Icône de barre d'outils (48 dp de cible tactile, icône 22 dp, aucun texte). */
+@Composable
+private fun BarIcon(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    badge: Color? = null,
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                modifier = Modifier.size(22.dp),
+                tint = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f)
+                    selected -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+            )
+            if (badge != null) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .align(Alignment.BottomEnd)
+                        .clip(CircleShape)
+                        .background(badge)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
                 )
-                PanelButton(
-                    label = "Outils",
-                    expanded = state.panel == DrawPanel.TOOLS,
-                    onClick = onToggleTools,
-                )
-                PanelButton(
-                    label = "Résolution",
-                    expanded = state.panel == DrawPanel.RESOLUTION,
-                    onClick = onToggleResolution,
-                )
-            }
-            Button(
-                onClick = onSend,
-                enabled = state.canDraw && state.hasContent,
-                modifier = Modifier.padding(start = 4.dp),
-            ) {
-                if (state.sending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Text("Envoyer", modifier = Modifier.padding(start = 6.dp))
             }
         }
     }
 }
 
-/** Bouton de panneau pliable (dit s'il est ouvert). */
+/** Icône du sélecteur d'outil (main / crayon / gomme). */
+private fun toolIcon(tool: DrawTool): ImageVector = when (tool) {
+    DrawTool.HAND -> HolafIcons.Hand
+    DrawTool.PEN -> HolafIcons.Pencil
+    DrawTool.ERASER -> HolafIcons.Eraser
+}
+
+/** Carte flottante d'options : petit panneau posé SUR l'image, près de la barre. */
 @Composable
-private fun PanelButton(label: String, expanded: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick) {
-        Text(if (expanded) "$label ▾" else "$label ▸")
+private fun OverlayCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = modifier.padding(8.dp),
+        shape = MaterialTheme.shapes.medium,
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) { content() }
     }
 }
 
-/** Panneau « Outils » : pinceau/gomme, couleurs, épaisseur, historique, import. */
+/** Overlay « outil » : main / crayon / gomme + import d'image + effacer tout. */
 @Composable
-private fun DrawToolsPanel(
+private fun DrawToolOverlay(
     state: DrawCanvasState,
     onTool: (DrawTool) -> Unit,
-    onColor: (Int) -> Unit,
-    onBrush: (Float) -> Unit,
-    onTransparent: (Boolean) -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onClear: () -> Unit,
     onImport: () -> Unit,
+    onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(modifier = modifier.fillMaxWidth(), tonalElevation = 3.dp) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    OverlayCard(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            for (tool in DrawTool.entries) {
+                BarIcon(
+                    icon = toolIcon(tool),
+                    label = tool.label,
+                    selected = state.tool == tool,
+                    onClick = { onTool(tool) },
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            BarIcon(
+                icon = HolafIcons.Upload,
+                label = "Importer une image",
+                enabled = state.hasSize && !state.sending,
+                onClick = onImport,
+            )
+            BarIcon(
+                icon = HolafIcons.Trash2,
+                label = "Effacer tout",
+                enabled = state.strokes.isNotEmpty(),
+                onClick = onClear,
+            )
+        }
+    }
+}
+
+/** Overlay « épaisseur » : curseur + épaisseur en pixels (refermé au relâcher). */
+@Composable
+private fun DrawBrushOverlay(
+    state: DrawCanvasState,
+    onBrush: (Float) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OverlayCard(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onTool(DrawTool.PEN) },
-                    colors = if (state.tool == DrawTool.PEN) {
-                        androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary,
-                        )
-                    } else {
-                        androidx.compose.material3.ButtonDefaults.outlinedButtonColors()
-                    },
-                ) {
-                    Icon(Icons.Filled.Brush, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("Pinceau", modifier = Modifier.padding(start = 6.dp))
-                }
-                OutlinedButton(onClick = { onTool(DrawTool.ERASER) }) {
-                    Icon(Icons.Filled.AutoFixNormal, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("Gomme", modifier = Modifier.padding(start = 6.dp))
-                }
-                IconButton(onClick = onUndo, enabled = state.canUndo) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Annuler")
-                }
-                IconButton(onClick = onRedo, enabled = state.canRedo) {
-                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Rétablir")
-                }
-                IconButton(onClick = onClear, enabled = state.strokes.isNotEmpty()) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Effacer tout")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (color in DrawCanvas.PALETTE) {
-                    val selected = state.tool == DrawTool.PEN && state.color == color
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color(color))
-                            .border(
-                                width = if (selected) 3.dp else 1.dp,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline
-                                },
-                                shape = CircleShape,
-                            )
-                            .clickable { onColor(color) },
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Épaisseur",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Slider(
-                    value = state.brush,
-                    onValueChange = onBrush,
-                    valueRange = DrawCanvas.MIN_BRUSH..DrawCanvas.MAX_BRUSH,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                )
-                Text(
-                    text = "${Math.round(state.brush * state.width)} px",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(onClick = onImport, enabled = state.hasSize && !state.sending) {
-                    Icon(
-                        imageVector = Icons.Filled.AddPhotoAlternate,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text("Importer", modifier = Modifier.padding(start = 6.dp))
-                }
-                Text(
-                    text = "Fond transparent",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Switch(checked = state.transparent, onCheckedChange = onTransparent)
-            }
+            Slider(
+                value = state.brush,
+                onValueChange = onBrush,
+                onValueChangeFinished = onDone,
+                valueRange = DrawCanvas.MIN_BRUSH..DrawCanvas.MAX_BRUSH,
+                modifier = Modifier.width(200.dp),
+            )
             Text(
-                text = if (state.transparent) {
-                    "Fond transparent : le damier n'est qu'un affichage, le PNG envoyé garde son alpha (masque)."
-                } else {
-                    "Fond plein (brun pastel clair) dans le PNG envoyé, comme à l'écran."
-                },
+                text = "${(state.brush * state.width).roundToInt()} px",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -519,57 +588,134 @@ private fun DrawToolsPanel(
     }
 }
 
-/** Panneau « Résolution » : cible du pack, taille du canvas, mode de conversion. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Overlay « résolution » : tailles proposées + pivot de l'orientation. */
 @Composable
-private fun DrawResolutionPanel(
+private fun DrawSizeOverlay(
     state: DrawCanvasState,
     onSize: (Int, Int) -> Unit,
-    onResizeMode: (DrawResizeMode) -> Unit,
+    onSwap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val options = remember(state.targetWidth, state.targetHeight) {
         canvasSizeOptions(state.targetWidth, state.targetHeight)
     }
-    Surface(modifier = modifier.fillMaxWidth(), tonalElevation = 3.dp) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    OverlayCard(modifier = modifier) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "Cible du pack : ${state.targetWidth} × ${state.targetHeight} px" +
-                    "   ·   Canvas : ${state.width} × ${state.height} px",
+                text = "${state.width} × ${state.height} px",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            for (option in options) {
+                FilterChip(
+                    selected = state.width == option.width && state.height == option.height,
+                    onClick = { onSize(option.width, option.height) },
+                    label = { Text(option.label) },
+                )
+            }
+            BarIcon(
+                icon = HolafIcons.RotateCcw,
+                label = "Pivoter (portrait / paysage)",
+                onClick = onSwap,
+            )
+        }
+    }
+}
+
+/**
+ * Fenêtre « couleur » : couleur du TRAIT, couleur du FOND du canvas (enregistrée
+ * dans les préférences, elle devient le défaut des prochaines ouvertures) et
+ * interrupteur « Fond transparent » (enregistré aussi).
+ */
+@Composable
+private fun DrawColorDialog(
+    state: DrawCanvasState,
+    onColor: (Int) -> Unit,
+    onPaper: (Int) -> Unit,
+    onTransparent: (Boolean) -> Unit,
+    onClose: () -> Unit,
+) {
+    Dialog(onDismissRequest = onClose) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            tonalElevation = 6.dp,
+            modifier = Modifier.padding(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for (option in options) {
-                    FilterChip(
-                        selected = state.width == option.width && state.height == option.height,
-                        onClick = { onSize(option.width, option.height) },
-                        label = { Text(option.label) },
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Couleur du trait",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
                     )
+                    BarIcon(icon = HolafIcons.X, label = "Fermer", onClick = onClose)
+                }
+                SwatchRow(
+                    colors = DrawCanvas.PALETTE,
+                    selected = state.color,
+                    onPick = onColor,
+                )
+
+                Text(
+                    text = "Couleur du fond",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                SwatchRow(
+                    colors = DrawCanvas.PAPER_PALETTE,
+                    selected = if (state.transparent) null else state.paper,
+                    onPick = onPaper,
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Fond transparent",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = state.transparent, onCheckedChange = onTransparent)
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (mode in DrawResizeMode.entries) {
-                    FilterChip(
-                        selected = state.resizeMode == mode,
-                        onClick = { onResizeMode(mode) },
-                        label = { Text(mode.label) },
+        }
+    }
+}
+
+/** Rangée de pastilles de couleur (défilement horizontal, anneau sur l'élue). */
+@Composable
+private fun SwatchRow(
+    colors: List<Int>,
+    selected: Int?,
+    onPick: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (color in colors) {
+            val active = selected == color
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color(color))
+                    .border(
+                        width = if (active) 3.dp else 1.dp,
+                        color = if (active) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                        shape = CircleShape,
                     )
-                }
-            }
-            Text(
-                text = "Le mode de conversion dit comment le pack adapte ton dessin à la cible de la node.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    .clickable { onPick(color) },
             )
         }
     }

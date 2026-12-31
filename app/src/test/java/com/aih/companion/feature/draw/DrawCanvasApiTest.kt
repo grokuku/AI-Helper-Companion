@@ -44,6 +44,28 @@ class DrawCanvasApiTest {
 
     private fun url(path: String): String = server.url(path).toString()
 
+    /** Client « relais » distinct (Bearer) pour la route de session de l'app. */
+    private fun relayApi(bearer: String): DrawCanvasApi {
+        val authed = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("Authorization", "Bearer $bearer")
+                    .build()
+                chain.proceed(request)
+            }
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        return DrawCanvasApi(client = apiClientNoBearer, relayClient = authed)
+    }
+
+    private val apiClientNoBearer: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun <T> okValue(result: ApiResult<T>): T = (result as ApiResult.Ok<T>).value
 
@@ -132,23 +154,55 @@ class DrawCanvasApiTest {
     }
 
     @Test
-    fun derriere_le_relais_la_cible_vient_de_node_image_size() {
+    fun derriere_le_relais_la_session_vient_de_api_comfy_draw_session_avec_le_bearer() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"width":1024,"height":768,"mode":"crop","state":"connected",
+                    "settings":{"model_type":"Megapixels","megapixels":1.0,"multiple_of":64}}"""
+            )
+        )
+        val targets = DrawTransport.targets(url("/api/comfy/draw/tok123?l=fr"))!!
+        val info = okValue(relayApi("aih_cle_app").session(targets))
+
+        assertEquals("la VRAIE cible de la node, pas celle par défaut", 1024, info.width)
+        assertEquals(768, info.height)
+        assertEquals(DrawResizeMode.CROP, info.resizeMode)
+        assertEquals("Megapixels", info.settings["model_type"])
+
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/api/comfy/draw-session/tok123", request.path)
+        assertEquals(
+            "la route de session du relais exige le Bearer de l'app",
+            "Bearer aih_cle_app",
+            request.getHeader("Authorization"),
+        )
+        assertEquals("un seul appel : pas de repli sur node-image/size", 1, server.requestCount)
+    }
+
+    @Test
+    fun si_la_session_du_relais_echoue_on_retombe_sur_la_taille_sans_mode() {
+        // Repli : la route de session manque (serveur plus ancien) → la taille
+        // vient de /node-image/size, mais le MODE reste INCONNU (null) : l'app
+        // n'enverra aucun resize_mode et le pack gardera celui de sa node.
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"inconnu"}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"width":512,"height":768}"""))
         val targets = DrawTransport.targets(url("/api/comfy/draw/tok123?l=fr"))!!
-        assertNull(targets.sessionUrl)
         val info = okValue(api.session(targets))
         assertEquals(512, info.width)
         assertEquals(768, info.height)
-        assertEquals(DrawResizeMode.LETTERBOX, info.resizeMode)
+        assertNull("mode non annoncé ⇒ inconnu (aucun resize_mode envoyé)", info.resizeMode)
         assertTrue("aucun réglage connu derrière le relais", info.settings.isEmpty())
+        assertEquals("/api/comfy/draw-session/tok123", server.takeRequest().path)
         assertEquals("/api/comfy/draw/tok123/node-image/size", server.takeRequest().path)
     }
 
     @Test
-    fun une_reponse_de_session_illisible_est_un_echec() {
+    fun en_direct_une_session_illisible_est_un_echec_sans_repli() {
         server.enqueue(MockResponse().setResponseCode(200).setBody("pas du json"))
         val targets = DrawTransport.targets(url("/aih/draw/tok123"))!!
         assertTrue(api.session(targets) is ApiResult.Failure)
+        assertEquals("aucun repli en direct", 1, server.requestCount)
     }
 
     // ── envoi multipart ────────────────────────────────────────────────────

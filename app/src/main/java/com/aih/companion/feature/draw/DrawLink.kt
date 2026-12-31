@@ -4,12 +4,12 @@ import java.net.URI
 import java.net.URISyntaxException
 
 /**
- * Résultat de la validation d'un lien de page de dessin (node AIH Phone Canvas).
+ * Résultat de la validation d'un lien de session de dessin (node AIHImageCanvas).
  *
- * - [Valid.url] : lien normalisé, seul autorisé à être chargé dans la WebView ;
+ * - [Valid.url] : lien normalisé, seule forme autorisée à ouvrir une session ;
  * - [Valid.token] : jeton de session (usage unique) extrait du chemin ;
- * - [Valid.relayed] : vrai si la page passe par le relais AI-Helper
- *   (`/api/comfy/draw/<jeton>`), faux si elle est servie par le pack
+ * - [Valid.relayed] : vrai si la session passe par le relais AI-Helper
+ *   (`/api/comfy/draw/<jeton>`), faux si elle vise le pack
  *   (`/aih/draw/<jeton>`) ;
  * - [Valid.prefix] : CHEMIN DE BASE devant `/aih/draw/<jeton>` (vide en
  *   temps normal), par ex. `/comfy` quand le pack est servi derrière un
@@ -30,20 +30,25 @@ sealed class DrawLinkResult {
 }
 
 /**
- * Validation PURE d'un lien de page de dessin (testable en JVM, sans Android).
+ * Validation PURE d'un lien de dessin (testable en JVM, sans Android).
  *
- * La node `AIHPhoneCanvas` affiche un QR code dont l'URL est soit
- * `${base}/api/comfy/draw/<jeton>?l=fr` (relais AI-Helper), soit
- * `${origine}/aih/draw/<jeton>?l=fr` (page servie par le pack). Tout le reste
- * est refusé : la WebView de l'app ne charge QUE ces deux formes (schéma
+ * La node `AIHImageCanvas` (bouton « Dessiner sur le téléphone ») affiche un QR
+ * code dont l'URL est soit `${base}/api/comfy/draw/<jeton>` (relais AI-Helper),
+ * soit `${origine}/aih/draw/<jeton>` (pack sur le réseau local). Tout le reste
+ * est refusé : l'app n'ouvre de session QUE sur ces deux formes (schéma
  * http/https uniquement).
+ *
+ * Le jeton est la SEULE information utile : la page web du pack a été
+ * supprimée (le dessin est natif). Une query `?l=<langue>` reste tolérée et
+ * conservée dans le lien normalisé (anciens QR codes, dernier lien mémorisé),
+ * mais elle n'a plus d'effet — voir [DrawLink.legacyLangOf].
  */
 object DrawLink {
 
     /** Préfixe du relais AI-Helper. */
     const val RELAY_PREFIX = "/api/comfy/draw/"
 
-    /** Préfixe du pack (page servie par ComfyUI-AI-Helper lui-même). */
+    /** Préfixe du pack (route de session servie par ComfyUI-AI-Helper lui-même). */
     const val DIRECT_PREFIX = "/aih/draw/"
 
     /**
@@ -70,12 +75,17 @@ object DrawLink {
      */
     private val TOKEN_RE = Regex("^[A-Za-z0-9_-]{1,128}$")
 
-    private val LANG_RE = Regex("(?:^|&)l=([A-Za-z]{2})(?:&|$)")
+    /**
+     * Ancienne query `l=<langue>` des QR codes de l'époque où le pack servait
+     * une PAGE de dessin : tolérée (pour qu'un vieux QR ou le dernier lien
+     * mémorisé valide encore) mais sans effet — le canvas natif est en français.
+     */
+    private val LEGACY_LANG_RE = Regex("(?:^|&)l=([A-Za-z]{2})(?:&|$)")
 
     private val ALLOWED_LANGS = setOf("fr", "en")
 
-    /** Langue par défaut de la page de dessin (le reste de l'app est en français). */
-    const val DEFAULT_LANG = "fr"
+    /** Langue historique des anciens liens de page (le reste de l'app est en français). */
+    const val LEGACY_LANG = "fr"
 
     /** Valide et normalise un lien collé ou scanné. */
     fun validate(raw: String): DrawLinkResult {
@@ -105,7 +115,7 @@ object DrawLink {
         val rawPath = uri.rawPath.orEmpty()
         val match = PATH_RE.matchEntire(rawPath)
             ?: return DrawLinkResult.Invalid(
-                "Ce lien n'est pas une page de dessin AIH (chemin attendu : " +
+                "Ce lien n'est pas un lien de dessin AIH (chemin attendu : " +
                     "$RELAY_PREFIX<jeton> ou $DIRECT_PREFIX<jeton>)."
             )
         val rawPrefix = match.groupValues[1].orEmpty()
@@ -123,7 +133,7 @@ object DrawLink {
         }
 
         val path = "$rawPrefix/$kind/draw/$token"
-        val lang = LANG_RE.find(uri.rawQuery.orEmpty())?.groupValues?.get(1)?.lowercase()
+        val lang = LEGACY_LANG_RE.find(uri.rawQuery.orEmpty())?.groupValues?.get(1)?.lowercase()
             ?.takeIf { it in ALLOWED_LANGS }
         val query = if (lang != null) "?l=$lang" else ""
 
@@ -180,9 +190,15 @@ object DrawLink {
      */
     fun normalize(raw: String): String? = (validate(raw) as? DrawLinkResult.Valid)?.url
 
-    /** Langue `l=` portée par un lien normalisé (défaut : [DEFAULT_LANG]). */
-    fun languageOf(url: String?): String =
-        url?.let { LANG_RE.find(it.substringAfter('?', ""))?.groupValues?.get(1)?.lowercase() }
+    /**
+     * Langue `l=` portée par un ancien lien normalisé (défaut : [LEGACY_LANG]).
+     *
+     * N'A PLUS D'EFFET : la page web du pack (seule à parler plusieurs langues)
+     * a disparu. Gardé pour que le lien recollé dans l'état (et l'URL directe
+     * reconstruite) garde exactement la même forme qu'à la validation du QR.
+     */
+    fun legacyLangOf(url: String?): String =
+        url?.let { LEGACY_LANG_RE.find(it.substringAfter('?', ""))?.groupValues?.get(1)?.lowercase() }
             ?.takeIf { it in ALLOWED_LANGS }
-            ?: DEFAULT_LANG
+            ?: LEGACY_LANG
 }

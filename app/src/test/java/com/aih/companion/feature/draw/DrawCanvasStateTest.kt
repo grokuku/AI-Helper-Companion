@@ -30,8 +30,10 @@ class DrawCanvasStateTest {
         assertFalse(state.canRedo)
         assertNull(state.outcome)
         assertEquals(DrawPanel.NONE, state.panel)
+        assertEquals(DrawTool.PEN, state.tool)
         assertEquals(DrawInputMode.DRAW, state.inputMode)
         assertFalse("fond PLEIN par défaut (pas transparent)", state.transparent)
+        assertEquals("fond par défaut : brun pastel clair", DrawCanvas.DEFAULT_PAPER_COLOR, state.paper)
     }
 
     @Test
@@ -280,15 +282,46 @@ class DrawCanvasStateTest {
     }
 
     @Test
-    fun les_panneaux_sont_replies_par_defaut_et_basculent_un_par_un() {
+    fun les_overlays_d_options_sont_fermes_par_defaut_et_basculent_un_par_un() {
         var state = ready()
         assertEquals(DrawPanel.NONE, state.panel)
-        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.TOOLS))
-        assertEquals(DrawPanel.TOOLS, state.panel)
-        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.RESOLUTION))
-        assertEquals("un seul panneau ouvert à la fois", DrawPanel.RESOLUTION, state.panel)
-        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.RESOLUTION))
-        assertEquals(DrawPanel.NONE, state.panel)
+        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.TOOL))
+        assertEquals(DrawPanel.TOOL, state.panel)
+        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.BRUSH))
+        assertEquals("un seul overlay ouvert à la fois", DrawPanel.BRUSH, state.panel)
+        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.COLOR))
+        assertEquals(DrawPanel.COLOR, state.panel)
+        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.SIZE))
+        assertEquals(DrawPanel.SIZE, state.panel)
+        state = reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.SIZE))
+        assertEquals("le même overlay referme", DrawPanel.NONE, state.panel)
+        // « Fermer » (NONE) sur un état déjà fermé ne rouvre rien.
+        assertEquals(DrawPanel.NONE, reduceCanvas(state, DrawCanvasEvent.TogglePanel(DrawPanel.NONE)).panel)
+    }
+
+    @Test
+    fun choisir_un_outil_ou_une_taille_referme_son_overlay() {
+        // Overlay « outil » : le choix de la main / du crayon / de la gomme le referme.
+        val opened = reduceCanvas(ready(), DrawCanvasEvent.TogglePanel(DrawPanel.TOOL))
+        val eraser = reduceCanvas(opened, DrawCanvasEvent.SelectTool(DrawTool.ERASER))
+        assertEquals(DrawTool.ERASER, eraser.tool)
+        assertEquals(DrawPanel.NONE, eraser.panel)
+
+        val hand = reduceCanvas(opened, DrawCanvasEvent.SelectTool(DrawTool.HAND))
+        assertEquals(DrawTool.HAND, hand.tool)
+        assertEquals(DrawPanel.NONE, hand.panel)
+        assertEquals("la main est le mode Déplacer", DrawInputMode.PAN, hand.inputMode)
+
+        // Overlay « résolution » : choisir une taille ou pivoter le referme.
+        val size = reduceCanvas(ready(), DrawCanvasEvent.TogglePanel(DrawPanel.SIZE))
+        assertEquals(DrawPanel.NONE, reduceCanvas(size, DrawCanvasEvent.SetCanvasSize(500, 400)).panel)
+        assertEquals(DrawPanel.NONE, reduceCanvas(size, DrawCanvasEvent.SwapOrientation).panel)
+
+        // La fenêtre « couleur » reste ouverte le temps de régler trait ET fond.
+        val color = reduceCanvas(ready(), DrawCanvasEvent.TogglePanel(DrawPanel.COLOR))
+        assertEquals(DrawPanel.COLOR, reduceCanvas(color, DrawCanvasEvent.SelectColor(0xFFE53935.toInt())).panel)
+        assertEquals(DrawPanel.COLOR, reduceCanvas(color, DrawCanvasEvent.SetPaper(0xFFFFFFFF.toInt())).panel)
+        assertEquals(DrawPanel.COLOR, reduceCanvas(color, DrawCanvasEvent.SetTransparent(true)).panel)
     }
 
     @Test
@@ -296,6 +329,42 @@ class DrawCanvasStateTest {
         val pan = reduceCanvas(ready(), DrawCanvasEvent.SetInputMode(DrawInputMode.PAN))
         assertEquals(DrawInputMode.PAN, pan.inputMode)
         assertEquals("Déplacer", pan.inputMode.label)
+        assertEquals(DrawTool.HAND, pan.tool)
+
+        val draw = reduceCanvas(pan, DrawCanvasEvent.SetInputMode(DrawInputMode.DRAW))
+        assertEquals(DrawInputMode.DRAW, draw.inputMode)
+        assertEquals(DrawTool.PEN, draw.tool)
+    }
+
+    @Test
+    fun la_couleur_de_fond_est_reglee_et_devient_toujours_opaque() {
+        val state = reduceCanvas(ready(), DrawCanvasEvent.SetPaper(0x80123456.toInt()))
+        assertEquals("le fond est toujours opaque", 0xFF123456.toInt(), state.paper)
+        assertEquals("le fond n'est pas la couleur du trait", DrawCanvas.DEFAULT_COLOR, state.color)
+        // La palette des fonds propose le brun pastel par défaut en tête.
+        assertEquals(DrawCanvas.DEFAULT_PAPER_COLOR, DrawCanvas.PAPER_PALETTE.first())
+    }
+
+    @Test
+    fun le_fond_et_l_outil_survivent_a_l_ouverture_d_une_nouvelle_session() {
+        var state = reduceCanvas(ready(), DrawCanvasEvent.SetPaper(0xFFFFFFFF.toInt()))
+        state = reduceCanvas(state, DrawCanvasEvent.SetTransparent(true))
+        state = reduceCanvas(state, DrawCanvasEvent.SelectTool(DrawTool.ERASER))
+        val reopened = reduceCanvas(state, DrawCanvasEvent.SessionStarted)
+        assertEquals(0xFFFFFFFF.toInt(), reopened.paper)
+        assertTrue(reopened.transparent)
+        assertEquals(DrawTool.ERASER, reopened.tool)
+    }
+
+    @Test
+    fun l_orientation_pivote_le_canvas_et_recentre_la_vue() {
+        val zoomed = reduceCanvas(ready(width = 1000, height = 800), DrawCanvasEvent.SetView(3f, -40f, -60f))
+        val swapped = reduceCanvas(zoomed, DrawCanvasEvent.SwapOrientation)
+        assertEquals(800, swapped.width)
+        assertEquals(1000, swapped.height)
+        assertEquals("orientation ⇒ vue remise à zéro", 1f, swapped.zoom, 0.0001f)
+        assertEquals(0f, swapped.panX, 0.0001f)
+        assertEquals("la cible du pack ne bouge pas", 1000, swapped.targetWidth)
     }
 
     @Test

@@ -10,8 +10,8 @@ import java.util.concurrent.TimeUnit
  * Trois règles non négociables :
  *
  *  1. **route NEUTRE** : seul [DrawResolver.sessionProbeUrl] construit l'URL
- *     (`/aih/draw-session/<jeton>`) — la page `/aih/draw/<jeton>` n'est JAMAIS
- *     sondée (elle appellerait `mark_connected()` et ferait disparaître le QR) ;
+ *     (`/aih/draw-session/<jeton>`) — la route `/aih/draw/<jeton>` n'est JAMAIS
+ *     sondée (elle CONNECTE la session et ferait disparaître le QR) ;
  *  2. **aucune clé de l'app** n'est envoyée au pack : le client reçu doit être
  *     [com.aih.companion.core.net.AppNet.pack] (pas d'intercepteur Bearer) ;
  *  3. **délai court** (~1,2 s) porté par l'appel : au-delà, le pack est

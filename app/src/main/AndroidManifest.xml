@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Scan du QR code de la node AIH Phone Canvas (onglet Dessin) ; demande à l'exécution. -->
+    <!-- Scan du QR code de la node AIHImageCanvas (onglet Dessin) ; demande à l'exécution. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Caméra facultative : l'app reste installable sans (saisie manuelle du lien). -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />

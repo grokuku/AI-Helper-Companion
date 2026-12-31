@@ -72,7 +72,7 @@ data class DrawResolution(
  *     bord : elle ne fait PAS passer la session en « connected », donc le QR de
  *     la node reste affiché) avec un délai court ([PROBE_TIMEOUT_MS]) :
  *      - **200** → l'app est sur le même réseau que le pack → mode DIRECT sur
- *        `{base}/aih/draw/<jeton>?l=fr` ;
+ *        `{base}/aih/draw/<jeton>` ;
  *      - sinon (404, 5xx, portail, timeout, réseau coupé) :
  *          * `AUTO` → mode RELAY sur l'URL du QR (relais AI-Helper / tunnel) ;
  *          * `DIRECT` → erreur FRANCHE nommant l'adresse testée (jamais le
@@ -84,8 +84,8 @@ data class DrawResolution(
  * temps restant, et abandonnée si le budget est déjà presque épuisé (sauf en
  * `DIRECT`, où il n'y a rien d'autre à attendre : on sonde quand même).
  *
- * INTERDIT : sonder `GET {base}/aih/draw/<jeton>` — cette page appelle
- * `mark_connected()` côté pack et ferait disparaître le QR de la node.
+ * INTERDIT : sonder `GET {base}/aih/draw/<jeton>` — cette route CONNECTE la
+ * session côté pack et ferait disparaître le QR de la node.
  */
 object DrawResolver {
 
@@ -104,8 +104,8 @@ object DrawResolver {
     /** Route NEUTRE du pack : état d'une session de dessin (lecture seule). */
     const val SESSION_PROBE_PREFIX = "/aih/draw-session/"
 
-    /** Page de dessin servie par le pack (mode direct). */
-    const val DIRECT_PAGE_PREFIX = "/aih/draw/"
+    /** Route de SESSION du pack en direct (`/aih/draw/<jeton>`) : image, envoi. */
+    const val DIRECT_DRAW_PREFIX = "/aih/draw/"
 
     private const val HTTP_OK = 200
 
@@ -157,14 +157,19 @@ object DrawResolver {
     }
 
     /**
-     * URL de la PAGE directe : `{base}/aih/draw/<jeton>?l=<langue>`.
+     * URL de la SESSION directe sur le pack : `{base}/aih/draw/<jeton>?l=<langue>`.
+     *
+     * Ce n'est plus une page (le pack n'en sert plus, le dessin est natif) mais
+     * la base des routes de la session (`/image`, et l'envoi `POST`). La query
+     * `l=` est un reliquat des anciens QR codes (voir [DrawLink.legacyLangOf]) :
+     * conservée pour que l'URL reste identique à la forme validée du QR.
      * `null` si l'adresse ou le jeton ne donnent pas une URL valide.
      */
-    fun directPageUrl(baseUrl: String, token: String, lang: String = DrawLink.DEFAULT_LANG): String? {
+    fun directDrawUrl(baseUrl: String, token: String, lang: String = DrawLink.LEGACY_LANG): String? {
         if (token.isBlank()) return null
-        val language = if (lang == "en") "en" else DrawLink.DEFAULT_LANG
+        val language = if (lang == "en") "en" else DrawLink.LEGACY_LANG
         return try {
-            Http.buildUrl(baseUrl, DIRECT_PAGE_PREFIX + token, listOf("l" to language))
+            Http.buildUrl(baseUrl, DIRECT_DRAW_PREFIX + token, listOf("l" to language))
         } catch (e: IllegalArgumentException) {
             null
         }
@@ -207,10 +212,10 @@ object DrawResolver {
         if (transportMode == TransportMode.PROXY) return relay
 
         /** Erreur franche du mode « Direct ComfyUI » (aucune cible ouvrable). */
-        fun directError(message: String, page: String? = null) = DrawResolution(
+        fun directError(message: String, direct: String? = null) = DrawResolution(
             mode = DrawMode.DIRECT,
             url = "",
-            directUrl = page,
+            directUrl = direct,
             directOnly = true,
             error = message,
         )
@@ -234,7 +239,7 @@ object DrawResolver {
             is DirectBaseResult.Ok -> parsed.baseUrl
         }
 
-        val page = directPageUrl(base, link.token, DrawLink.languageOf(link.url))
+        val direct = directDrawUrl(base, link.token, DrawLink.legacyLangOf(link.url))
             ?: return if (directOnly) {
                 directError(DrawNotice.directUnreachable(base))
             } else {
@@ -242,16 +247,16 @@ object DrawResolver {
             }
         val target = sessionProbeUrl(base, link.token)
             ?: return if (directOnly) {
-                directError(DrawNotice.directUnreachable(base), page)
+                directError(DrawNotice.directUnreachable(base), direct)
             } else {
-                DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.BAD_BASE)
+                DrawResolution(DrawMode.RELAY, link.url, directUrl = direct, notice = DrawNotice.BAD_BASE)
             }
 
         val remaining = BUDGET_MS - (now() - startedAt)
         if (!directOnly && remaining < MIN_PROBE_MS) {
             // Budget trop entamé pour une sonde utile : on n'ajoute pas 1,2 s
             // d'attente devant l'écran, le relais répond tout de suite.
-            return DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.directFailed(base))
+            return DrawResolution(DrawMode.RELAY, link.url, directUrl = direct, notice = DrawNotice.directFailed(base))
         }
 
         val timeoutMs = if (directOnly) PROBE_TIMEOUT_MS else minOf(PROBE_TIMEOUT_MS, remaining)
@@ -259,16 +264,16 @@ object DrawResolver {
         return when {
             code == HTTP_OK -> DrawResolution(
                 mode = DrawMode.DIRECT,
-                url = page,
-                directUrl = page,
+                url = direct,
+                directUrl = direct,
                 directOnly = directOnly,
             )
             // Mode « Direct ComfyUI » : le pack n'a pas répondu → erreur FRANCHE
             // nommant l'adresse testée. Jamais de repli sur le relais AI-Helper.
-            directOnly -> directError(DrawNotice.directUnreachable(base), page)
+            directOnly -> directError(DrawNotice.directUnreachable(base), direct)
             // AUTO : le relais reste la voie sûre, et on garde l'URL directe pour
             // le repli symétrique (relais 502/504).
-            else -> DrawResolution(DrawMode.RELAY, link.url, directUrl = page, notice = DrawNotice.directFailed(base))
+            else -> DrawResolution(DrawMode.RELAY, link.url, directUrl = direct, notice = DrawNotice.directFailed(base))
         }
     }
 }

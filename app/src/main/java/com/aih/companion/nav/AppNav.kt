@@ -3,24 +3,24 @@ package com.aih.companion.nav
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -43,6 +45,7 @@ import com.aih.companion.core.net.AppNet
 import com.aih.companion.core.net.errorText
 import com.aih.companion.feature.chat.ChatScreen
 import com.aih.companion.feature.chat.ChatViewModel
+import com.aih.companion.feature.draw.DrawCanvasRender
 import com.aih.companion.feature.draw.DrawCanvasViewModel
 import com.aih.companion.feature.draw.DrawScreen
 import com.aih.companion.feature.draw.DrawViewModel
@@ -53,6 +56,7 @@ import com.aih.companion.feature.gallery.ShareHelper
 import com.aih.companion.feature.monitor.MonitorScreen
 import com.aih.companion.feature.monitor.MonitorViewModel
 import com.aih.companion.feature.settings.SettingsScreen
+import com.aih.companion.ui.HolafIcons
 import kotlinx.coroutines.launch
 
 /**
@@ -60,8 +64,12 @@ import kotlinx.coroutines.launch
  *
  * Navigation par ÉTAT (pas de navigation-compose : Compose 1.5.0 est figé et
  * 4 onglets + un engrenage n'ont besoin ni de routes ni de deep links).
+ *
+ * Interface COMPACTE : barre de titre de 48 dp (titre court + actions de
+ * l'onglet + engrenage) et barre d'onglets basse en ICÔNES SEULES (aucun
+ * libellé), pour laisser le plus de place possible au contenu — en particulier
+ * au canvas de dessin.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
     val appVm: AppViewModel = remember { AppViewModel(app.prefs, AppNet.normal) }
@@ -74,7 +82,10 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
         )
     }
     // Canvas de dessin NATIF (aucune WebView) : état conservé entre les onglets.
-    val drawCanvasVm: DrawCanvasViewModel = remember { DrawCanvasViewModel(app.drawCanvasApi()) }
+    // Les préférences portent le fond du canvas (couleur + transparence).
+    val drawCanvasVm: DrawCanvasViewModel = remember {
+        DrawCanvasViewModel(app.drawCanvasApi(), app.prefs)
+    }
     val chatVm: ChatViewModel = remember { ChatViewModel(app.chatRepository(), app.prefs) }
     val monitorVm: MonitorViewModel = remember { MonitorViewModel(app.monitorRepository()) }
 
@@ -83,6 +94,9 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
     val session by appVm.session.collectAsState()
     val pair by appVm.pair.collectAsState()
     val viewer by galleryVm.viewer.collectAsState()
+    // Onglet Dessin : état du canvas (zoom, envoi) lu par la barre de titre.
+    val drawState by drawVm.state.collectAsState()
+    val canvasState by drawCanvasVm.state.collectAsState()
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -165,27 +179,61 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
     Scaffold(
         modifier = modifier,
         topBar = {
-            TopAppBar(
-                title = { Text(nav.tab.label) },
-                actions = {
-                    IconButton(onClick = { appVm.openSettings() }) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Réglages")
+            CompactTopBar(title = nav.tab.label) {
+                // Onglet Dessin, canvas ouvert : le ZOOM et l'ENVOI sont dans la
+                // barre de titre (icônes seules), pas dans une barre en dessous.
+                if (nav.tab == AppTab.DRAW && drawState.canvasVisible) {
+                    val zoomed = canvasState.zoom > 1.0001f || canvasState.panX != 0f || canvasState.panY != 0f
+                    IconButton(
+                        onClick = { drawCanvasVm.toggleZoomCenter() },
+                        enabled = canvasState.hasSize,
+                    ) {
+                        Icon(
+                            imageVector = if (zoomed) HolafIcons.ZoomOut else HolafIcons.ZoomIn,
+                            contentDescription = if (zoomed) {
+                                "Afficher l'image entière"
+                            } else {
+                                "Zoom 100 %"
+                            },
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
-                },
-            )
+                    if (canvasState.sending) {
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                val state = canvasState
+                                val images = drawCanvasVm.images.value
+                                drawCanvasVm.send { DrawCanvasRender.exportPng(state, images) }
+                            },
+                            enabled = canvasState.canDraw && canvasState.hasContent,
+                        ) {
+                            Icon(
+                                imageVector = HolafIcons.Send,
+                                contentDescription = "Envoyer le dessin",
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = { appVm.openSettings() }) {
+                    Icon(
+                        imageVector = HolafIcons.Gear,
+                        contentDescription = "Réglages",
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         },
         bottomBar = {
             if (nav.tabsVisible) {
-                NavigationBar {
-                    AppTab.values().forEach { tab ->
-                        NavigationBarItem(
-                            selected = nav.tab == tab,
-                            onClick = { appVm.selectTab(tab) },
-                            icon = { Icon(tabIcon(tab), contentDescription = tab.label) },
-                            label = { Text(tab.label) },
-                        )
-                    }
-                }
+                CompactTabBar(selected = nav.tab, onSelect = { tab -> appVm.selectTab(tab) })
             }
         },
     ) { padding ->
@@ -215,10 +263,97 @@ private fun LoadingGate(modifier: Modifier = Modifier) {
 }
 
 private fun tabIcon(tab: AppTab): ImageVector = when (tab) {
-    AppTab.GALLERY -> Icons.Filled.PhotoLibrary
-    AppTab.CHAT -> Icons.AutoMirrored.Filled.Chat
-    AppTab.DRAW -> Icons.Filled.Brush
-    AppTab.MONITOR -> Icons.Filled.Speed
+    AppTab.GALLERY -> HolafIcons.Image
+    AppTab.CHAT -> HolafIcons.MessageSquare
+    AppTab.DRAW -> HolafIcons.Pencil
+    AppTab.MONITOR -> HolafIcons.Activity
+}
+
+/**
+ * Barre de titre COMPACTE : 48 dp utiles (au lieu des 64 dp de `TopAppBar`),
+ * titre court à gauche (tronqué au besoin), actions de l'onglet puis engrenage à
+ * droite. Aucun libellé de bouton : des icônes seules.
+ */
+@Composable
+private fun CompactTopBar(
+    title: String,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(48.dp)
+                .padding(start = 12.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            actions()
+        }
+    }
+}
+
+/**
+ * Barre d'onglets BASSE compacte : ICÔNES SEULES (plus de libellés « Galerie /
+ * Chat / Dessin / Monitoring »), 52 dp de haut — la cible tactile reste
+ * largement au-dessus des 48 dp recommandés.
+ */
+@Composable
+private fun CompactTabBar(
+    selected: AppTab,
+    onSelect: (AppTab) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(52.dp)
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppTab.values().forEach { tab ->
+                val active = tab == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .selectable(
+                            selected = active,
+                            role = Role.Tab,
+                            onClick = { onSelect(tab) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = tabIcon(tab),
+                        contentDescription = tab.label,
+                        modifier = Modifier.size(24.dp),
+                        tint = if (active) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**

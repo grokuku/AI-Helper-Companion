@@ -18,7 +18,8 @@ import java.io.ByteArrayOutputStream
  *
  *  1. la feuille : à l'écran un DAMIER DE TRANSPARENCE quand « fond transparent »
  *     est actif (il montre où le dessin est transparent), sinon un fond PLEIN
- *     [DrawCanvas.DEFAULT_PAPER_COLOR] (brun pastel clair) ; à l'export, le fond
+ *     [DrawCanvasState.paper] (brun pastel clair #E6D5BC par défaut, choisi par
+ *     l'utilisateur et enregistré dans les préférences) ; à l'export, le fond
  *     plein est peint (alpha OPAQUE) sauf si « fond transparent » est actif —
  *     le damier n'est JAMAIS exporté ;
  *  2. l'image de départ (image courante de la node) ajustée « contain » au
@@ -120,9 +121,10 @@ object DrawCanvasRender {
     /**
      * Dessine le canvas dans son repère « image » (0,0 → width,height).
      *
-     * @param paper vrai pour peindre le fond PLEIN [DrawCanvas.DEFAULT_PAPER_COLOR]
-     *   (brun pastel clair, alpha opaque) ; faux pour laisser le fond transparent
-     *   (le damier de l'écran reste alors visible, et l'export garde l'alpha).
+     * @param paper vrai pour peindre le fond PLEIN [DrawCanvasState.paper] (brun
+     *   pastel clair par défaut, alpha opaque) ; faux pour laisser le fond
+     *   transparent (le damier de l'écran reste alors visible, et l'export garde
+     *   l'alpha).
      */
     fun render(canvas: Canvas, state: DrawCanvasState, images: Map<String, Bitmap>, paper: Boolean) {
         val width = state.width
@@ -130,7 +132,7 @@ object DrawCanvasRender {
         if (width <= 0 || height <= 0) return
         val save = canvas.save()
         canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
-        if (paper) canvas.drawColor(DrawCanvas.DEFAULT_PAPER_COLOR)
+        if (paper) canvas.drawColor(state.paper or 0xFF000000.toInt())
 
         state.background?.let { id -> images[id]?.let { drawFitted(canvas, it, width, height) } }
 
@@ -145,9 +147,10 @@ object DrawCanvasRender {
     /**
      * Exporte le canvas en PNG (ARGB_8888, `null` si l'allocation échoue).
      *
-     * Le fond est PLEIN (brun pastel clair, alpha opaque) par défaut ; il reste
-     * transparent seulement si l'utilisateur a activé « fond transparent ». Le
-     * damier de transparence n'est JAMAIS exporté (c'est un affichage).
+     * Le fond est PLEIN ([DrawCanvasState.paper], brun pastel clair par défaut,
+     * alpha opaque) ; il reste transparent seulement si l'utilisateur a activé
+     * « fond transparent ». Le damier de transparence n'est JAMAIS exporté
+     * (c'est un affichage).
      */
     fun exportPng(state: DrawCanvasState, images: Map<String, Bitmap>): ByteArray? {
         val width = state.width

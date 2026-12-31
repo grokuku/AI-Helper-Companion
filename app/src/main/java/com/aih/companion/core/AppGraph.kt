@@ -56,9 +56,12 @@ class AppGraph(context: Context) {
     fun drawProbe(): DrawPackProbe = DrawPackProbe(AppNet.pack)
 
     /**
-     * Appels HTTP du dessin NATIF (onglet Dessin) : même client SANS Bearer que
-     * la sonde ([AppNet.pack]) — les routes de dessin sont publiques par jeton
-     * et la clé de l'app ne doit jamais partir vers le pack.
+     * Appels HTTP du dessin NATIF (onglet Dessin) :
+     *  - client SANS Bearer ([AppNet.pack]) pour le pack et les routes de dessin
+     *    publiques par jeton (la clé de l'app ne doit jamais partir vers le pack) ;
+     *  - client PARTAGÉ ([AppNet.normal], Bearer de l'app) pour la SEULE route du
+     *    relais qui exige l'authentification : `GET /api/comfy/draw-session/<jeton>`
+     *    (elle dit quelle node est visée : cible + réglages).
      */
-    fun drawCanvasApi(): DrawCanvasApi = DrawCanvasApi(AppNet.pack)
+    fun drawCanvasApi(): DrawCanvasApi = DrawCanvasApi(AppNet.pack, AppNet.normal)
 }

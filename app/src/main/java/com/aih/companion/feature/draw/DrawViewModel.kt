@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * État de l'onglet Dessin : validation du lien de la node AIH Phone Canvas,
+ * État de l'onglet Dessin : validation du lien de la node AIHImageCanvas,
  * RÉSOLUTION du mode (direct sur le réseau local ou relais/tunnel), phases de
  * l'écran et mémorisation du dernier lien (préférences).
  *
@@ -93,17 +93,7 @@ class DrawViewModel(
     fun pageNetworkError(detail: String? = null) =
         dispatchWithFallback(DrawEvent.PageNetworkError(detail))
 
-    /**
-     * Le certificat TLS du serveur a été refusé par la WebView (échec
-     * silencieux par défaut côté Android : sans ce relais, l'écran reste vide
-     * sans aucun message).
-     */
-    fun pageSslError() = dispatchWithFallback(DrawEvent.PageSslError)
-
-    /** Le moteur de rendu de la WebView s'est arrêté (page devenue inaffichable). */
-    fun pageRendererGone() = dispatch(DrawEvent.PageRendererGone)
-
-    /** La page n'a pas fini de charger dans le délai imparti (WebView muette). */
+    /** La session n'a pas fini de s'ouvrir dans le délai imparti (serveur muet). */
     fun pageTimeout() = dispatchWithFallback(DrawEvent.PageTimeout)
     fun pageExpired() = dispatch(DrawEvent.PageExpired)
 

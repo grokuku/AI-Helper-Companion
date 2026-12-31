@@ -84,19 +84,19 @@ class DrawResolverTest {
     }
 
     @Test
-    fun l_url_directe_est_la_page_du_pack_avec_la_langue() {
+    fun l_url_directe_vise_la_session_du_pack_avec_la_langue_historique() {
         assertEquals(
             "http://192.168.1.20:8188/aih/draw/tok123?l=fr",
-            DrawResolver.directPageUrl(packBase, "tok123"),
+            DrawResolver.directDrawUrl(packBase, "tok123"),
         )
         assertEquals(
             "http://192.168.1.20:8188/aih/draw/tok123?l=en",
-            DrawResolver.directPageUrl(packBase, "tok123", "en"),
+            DrawResolver.directDrawUrl(packBase, "tok123", "en"),
         )
         // Langue inconnue → français (le reste de l'app est en français).
         assertEquals(
             "http://192.168.1.20:8188/aih/draw/tok123?l=fr",
-            DrawResolver.directPageUrl(packBase, "tok123", "de"),
+            DrawResolver.directDrawUrl(packBase, "tok123", "de"),
         )
         assertNull(DrawResolver.sessionProbeUrl(packBase, " "))
     }

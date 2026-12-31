@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aih.companion.core.net.ApiResult
+import com.aih.companion.core.prefs.AppPrefs
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,16 +27,25 @@ import kotlinx.coroutines.withContext
  *  3. envoyer le PNG en multipart (une session peut servir PLUSIEURS FOIS :
  *     après un envoi réussi on reste sur le canvas et on peut redessiner).
  *
+ * @param prefs préférences de l'app : le FOND choisi dans la fenêtre « couleur »
+ *   (couleur + « fond transparent ») y est enregistré et devient le défaut des
+ *   ouvertures suivantes (repli : [DrawCanvas.DEFAULT_PAPER_COLOR]).
  * @param decode décodeur d'image injecté (les tests JVM passent `{ null }` :
  *   `BitmapFactory` n'existe pas hors Android).
  */
 class DrawCanvasViewModel(
     private val api: DrawCanvasApi,
+    private val prefs: AppPrefs,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val decode: (ByteArray) -> Bitmap? = { DrawCanvasRender.decode(it) },
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(DrawCanvasState())
+    private val _state = MutableStateFlow(
+        DrawCanvasState(
+            paper = storedPaper(),
+            transparent = prefs.getDrawPaperTransparent(),
+        )
+    )
     val state: StateFlow<DrawCanvasState> = _state.asStateFlow()
 
     /** Images du canvas : image de départ ([DRAW_BACKGROUND_ID]) + images importées. */
@@ -47,6 +57,9 @@ class DrawCanvasViewModel(
     private var loadJob: Job? = null
     private var sendJob: Job? = null
     private var importCounter = 0
+    /** Taille du viewport du canvas (px écran), pour ancrer le zoom. */
+    private var viewportW = 0f
+    private var viewportH = 0f
 
     // ── session ────────────────────────────────────────────────────────────
 
@@ -66,6 +79,10 @@ class DrawCanvasViewModel(
         sendJob?.cancel()
         importCounter = 0
         _images.value = emptyMap()
+        // Fond enregistré dans les préférences : il devient le défaut de CHAQUE
+        // ouverture de session (couleur + « fond transparent »).
+        dispatch(DrawCanvasEvent.SetPaper(storedPaper()))
+        dispatch(DrawCanvasEvent.SetTransparent(prefs.getDrawPaperTransparent()))
         dispatch(DrawCanvasEvent.SessionStarted)
 
         val resolved = DrawTransport.targets(url)
@@ -102,8 +119,10 @@ class DrawCanvasViewModel(
             )
         }
 
-        // 2) Cible + réglages de la node (session en direct, taille par défaut
-        //    derrière le relais).
+        // 2) Cible + réglages de la node : session du pack en direct, session
+        //    RELAYÉE via `/api/comfy/draw-session/<jeton>` (Bearer de l'app) en
+        //    relais/tunnel ; repli sur la cible par défaut (mode inconnu) si
+        //    cette route ne répond pas.
         val info = when (val session = api.session(target)) {
             is ApiResult.Ok -> session.value
             is ApiResult.HttpError -> return DrawCanvasEvent.SessionFailed(
@@ -152,7 +171,49 @@ class DrawCanvasViewModel(
 
     fun setBrush(brush: Float) = dispatch(DrawCanvasEvent.SetBrush(brush))
 
-    fun setTransparent(transparent: Boolean) = dispatch(DrawCanvasEvent.SetTransparent(transparent))
+    /**
+     * Couleur de FOND du canvas : elle est ENREGISTRÉE (préférences) et devient
+     * le défaut des prochaines ouvertures du canvas.
+     */
+    fun selectPaper(color: Int) {
+        val opaque = color or 0xFF000000.toInt()
+        prefs.setDrawPaperColor(opaque)
+        dispatch(DrawCanvasEvent.SetPaper(opaque))
+    }
+
+    /** « Fond transparent » : enregistré lui aussi, pour être conservé. */
+    fun setTransparent(transparent: Boolean) {
+        prefs.setDrawPaperTransparent(transparent)
+        dispatch(DrawCanvasEvent.SetTransparent(transparent))
+    }
+
+    /** Taille du viewport du canvas (px écran) : ancrage du zoom (double-tap). */
+    fun setViewport(width: Int, height: Int) {
+        viewportW = width.toFloat().coerceAtLeast(0f)
+        viewportH = height.toFloat().coerceAtLeast(0f)
+    }
+
+    /**
+     * DOUBLE-TAP en mode Déplacer : image entière (fit) ↔ zoom 100 %, ancré sur
+     * le point touché (le point double-cliqué reste sous le doigt).
+     */
+    fun toggleZoomAt(x: Float, y: Float) {
+        val current = _state.value
+        if (!current.hasSize || viewportW <= 0f || viewportH <= 0f) return
+        val view = DrawCanvasGeometry.toggleZoom(
+            viewportW = viewportW,
+            viewportH = viewportH,
+            canvasW = current.width,
+            canvasH = current.height,
+            view = DrawView(current.zoom, current.panX, current.panY),
+            anchorX = x,
+            anchorY = y,
+        )
+        dispatch(DrawCanvasEvent.SetView(view.zoom, view.panX, view.panY))
+    }
+
+    /** Bouton zoom de la barre de titre : même bascule, ancrée au centre du canvas. */
+    fun toggleZoomCenter() = toggleZoomAt(viewportW / 2f, viewportH / 2f)
 
     fun toggleInputMode() {
         val next = if (_state.value.inputMode == DrawInputMode.DRAW) DrawInputMode.PAN else DrawInputMode.DRAW
@@ -200,6 +261,9 @@ class DrawCanvasViewModel(
     fun setResizeMode(mode: DrawResizeMode) = dispatch(DrawCanvasEvent.SetResizeMode(mode))
 
     fun setCanvasSize(width: Int, height: Int) = dispatch(DrawCanvasEvent.SetCanvasSize(width, height))
+
+    /** Orientation : pivote le canvas (largeur ↔ hauteur). */
+    fun swapOrientation() = dispatch(DrawCanvasEvent.SwapOrientation)
 
     fun togglePanel(panel: DrawPanel) = dispatch(DrawCanvasEvent.TogglePanel(panel))
 
@@ -253,6 +317,8 @@ class DrawCanvasViewModel(
             return
         }
 
+        // Mode INCONNU (`null`) : aucun `resize_mode` n'est envoyé, le pack
+        // garde celui de sa node (l'écraser réécrirait le widget de la node).
         val fields = DrawTransport.multipartFields(current.resizeMode, current.settings)
         dispatch(DrawCanvasEvent.SendStarted)
         sendJob?.cancel()
@@ -283,4 +349,11 @@ class DrawCanvasViewModel(
     private fun dispatch(event: DrawCanvasEvent) {
         _state.value = reduceCanvas(_state.value, event)
     }
+
+    /**
+     * Fond enregistré dans les préférences, ou le défaut historique (brun pastel
+     * #E6D5BC) : une valeur absente ou illisible retombe sur le défaut.
+     */
+    private fun storedPaper(): Int =
+        prefs.getDrawPaperColor() ?: DrawCanvas.DEFAULT_PAPER_COLOR
 }

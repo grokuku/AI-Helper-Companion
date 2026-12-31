@@ -33,7 +33,11 @@ data class AppSettings(
      * directe.
      */
     val comfyUrl: String = "",
-    val transportMode: TransportMode = TransportMode.PROXY,
+    /**
+     * Même défaut que [TransportMode.DEFAULT] (AUTO) : un instantané vierge et
+     * une lecture de préférences vierges ne doivent jamais diverger.
+     */
+    val transportMode: TransportMode = TransportMode.DEFAULT,
     val presetId: String = "",
     val lastTab: String = AppPrefs.DEFAULT_TAB,
 ) {
@@ -102,9 +106,9 @@ class AppPrefs(private val store: KeyValueStore) {
     }
 
     /**
-     * Dernier lien de page de dessin (node AIH Phone Canvas) ouvert depuis
-     * l'onglet Dessin, vide si aucun. Le jeton est à usage unique et éphémère :
-     * ce lien n'est qu'un raccourci de réouverture, il peut avoir expiré.
+     * Dernier lien de dessin (node AIHImageCanvas) ouvert depuis l'onglet
+     * Dessin, vide si aucun. Le jeton est à usage unique et éphémère : ce lien
+     * n'est qu'un raccourci de réouverture, il peut avoir expiré.
      */
     fun getLastDrawUrl(): String = (store.getString(KEY_LAST_DRAW_URL) ?: "").trim()
 
@@ -144,15 +148,19 @@ class AppPrefs(private val store: KeyValueStore) {
      * sélecteur) : cochée → [TransportMode.AUTO] (sonde puis relais), décochée →
      * [TransportMode.PROXY] (relais seulement). Un mode explicitement choisi
      * fait toujours foi.
+     *
+     * La conversion est PERSISTÉE (mode écrit + clé ancienne retirée), comme
+     * pour l'adresse du pack : sans ça, un « décoché » (PROXY) redeviendrait AUTO
+     * à la lecture suivante, la clé ancienne ayant été oubliée.
      */
     private fun readTransportMode(): TransportMode {
         val raw = store.getString(KEY_TRANSPORT)
         if (!raw.isNullOrBlank()) return TransportMode.fromKey(raw)
-        return if (store.getString(KEY_PREFER_DIRECT) == "0") {
-            TransportMode.PROXY
-        } else {
-            TransportMode.DEFAULT
-        }
+        val legacy = store.getString(KEY_PREFER_DIRECT) ?: return TransportMode.DEFAULT
+        val mode = if (legacy == "0") TransportMode.PROXY else TransportMode.DEFAULT
+        store.putString(KEY_TRANSPORT, mode.name)
+        store.remove(KEY_PREFER_DIRECT)
+        return mode
     }
 
     /**
@@ -167,6 +175,28 @@ class AppPrefs(private val store: KeyValueStore) {
         if (untilMs <= 0L) store.remove(KEY_DIRECT_KO_UNTIL) else store.putString(KEY_DIRECT_KO_UNTIL, untilMs.toString())
     }
 
+    /**
+     * Couleur de FOND du canvas de dessin (ARGB), choisie dans la fenêtre
+     * « couleur ». `null` quand rien n'a jamais été enregistré ou que la valeur
+     * stockée est illisible : l'appelant retombe alors sur son défaut (le brun
+     * pastel #E6D5BC du canvas).
+     */
+    fun getDrawPaperColor(): Int? = parseArgb(store.getString(KEY_DRAW_PAPER))
+
+    fun setDrawPaperColor(argb: Int) {
+        store.putString(KEY_DRAW_PAPER, formatArgb(argb))
+    }
+
+    /**
+     * « Fond transparent » du canvas de dessin : enregistré comme la couleur de
+     * fond pour être CONSERVÉ d'une session à l'autre (défaut : faux).
+     */
+    fun getDrawPaperTransparent(): Boolean = store.getString(KEY_DRAW_TRANSPARENT) == "1"
+
+    fun setDrawPaperTransparent(transparent: Boolean) {
+        store.putString(KEY_DRAW_TRANSPARENT, if (transparent) "1" else "0")
+    }
+
     fun clear() {
         store.remove(KEY_BASE_URL)
         store.remove(KEY_API_KEY)
@@ -178,6 +208,8 @@ class AppPrefs(private val store: KeyValueStore) {
         store.remove(KEY_DRAW_DIRECT_URL)
         store.remove(KEY_PREFER_DIRECT)
         store.remove(KEY_DIRECT_KO_UNTIL)
+        store.remove(KEY_DRAW_PAPER)
+        store.remove(KEY_DRAW_TRANSPARENT)
     }
 
     companion object {
@@ -190,6 +222,10 @@ class AppPrefs(private val store: KeyValueStore) {
         const val KEY_PRESET_ID = "preset_id"
         const val KEY_LAST_TAB = "last_tab"
         const val KEY_LAST_DRAW_URL = "last_draw_url"
+
+        /** Fond du canvas de dessin (couleur ARGB en `#AARRGGBB`) et transparence. */
+        const val KEY_DRAW_PAPER = "draw_paper_color"
+        const val KEY_DRAW_TRANSPARENT = "draw_paper_transparent"
 
         /**
          * ANCIEN doublon « Adresse de mon ComfyUI sur le réseau local » (section
@@ -206,3 +242,26 @@ class AppPrefs(private val store: KeyValueStore) {
         const val KEY_DIRECT_KO_UNTIL = "draw_direct_ko_until"
     }
 }
+
+/**
+ * Lit une couleur ARGB stockée en `#AARRGGBB` (ou `#RRGGBB`, alpha opaque).
+ * `null` si la chaîne est absente ou illisible : l'appelant retombe sur son
+ * défaut plutôt que d'afficher un fond noir inattendu.
+ */
+private fun parseArgb(raw: String?): Int? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val hex = text.removePrefix("#")
+    if (hex.length != 6 && hex.length != 8) return null
+    if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+    val value = hex.toLongOrNull(16) ?: return null
+    return if (hex.length == 6) {
+        (0xFF000000L or value).toInt()
+    } else {
+        value.toInt()
+    }
+}
+
+/** Écrit une couleur ARGB en `#AARRGGBB` (lisible et stable d'une version à l'autre). */
+private fun formatArgb(argb: Int): String =
+    String.format(java.util.Locale.ROOT, "#%08X", argb)

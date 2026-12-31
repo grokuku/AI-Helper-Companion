@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Validation pure des liens de la page de dessin (QR de AIHPhoneCanvas). */
+/** Validation pure des liens de dessin (QR de la node AIHImageCanvas). */
 class DrawLinkTest {
 
     private val directSansPrefixe = "http://192.168.1.20:8188/aih/draw/tok123?l=fr"
@@ -174,10 +174,10 @@ class DrawLinkTest {
     }
 
     @Test
-    fun langue_du_lien_avec_defaut_francais() {
-        assertEquals("fr", DrawLink.languageOf("http://host/api/comfy/draw/abc?l=fr"))
-        assertEquals("en", DrawLink.languageOf("http://host/api/comfy/draw/abc?l=en"))
-        assertEquals(DrawLink.DEFAULT_LANG, DrawLink.languageOf("http://host/api/comfy/draw/abc"))
-        assertEquals(DrawLink.DEFAULT_LANG, DrawLink.languageOf(null))
+    fun langue_historique_du_lien_avec_defaut_francais() {
+        assertEquals("fr", DrawLink.legacyLangOf("http://host/api/comfy/draw/abc?l=fr"))
+        assertEquals("en", DrawLink.legacyLangOf("http://host/api/comfy/draw/abc?l=en"))
+        assertEquals(DrawLink.LEGACY_LANG, DrawLink.legacyLangOf("http://host/api/comfy/draw/abc"))
+        assertEquals(DrawLink.LEGACY_LANG, DrawLink.legacyLangOf(null))
     }
 }

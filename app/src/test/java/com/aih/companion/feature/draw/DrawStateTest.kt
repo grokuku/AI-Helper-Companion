@@ -23,7 +23,7 @@ class DrawStateTest {
         val state = DrawState()
         assertEquals(DrawStatus.NO_LINK, state.status)
         assertTrue(state.linkEntryVisible)
-        assertFalse(state.webVisible)
+        assertFalse(state.canvasVisible)
         assertNull(state.url)
         assertNull(state.lastUrl)
         assertNull(state.message)
@@ -45,13 +45,13 @@ class DrawStateTest {
     }
 
     @Test
-    fun ouvrir_un_lien_valide_passe_en_chargement_avec_webview() {
+    fun ouvrir_un_lien_valide_passe_en_chargement_avec_le_canvas() {
         val state = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
         assertEquals(DrawStatus.LOADING, state.status)
         assertEquals(relayLink, state.url)
         assertEquals("tok123", state.token)
         assertEquals("mémorisé", relayLink, state.lastUrl)
-        assertTrue("la WebView s'affiche pendant le chargement", state.webVisible)
+        assertTrue("le canvas s'affiche pendant le chargement", state.canvasVisible)
         assertFalse(state.linkEntryVisible)
         assertNull(state.message)
     }
@@ -62,7 +62,7 @@ class DrawStateTest {
         assertEquals(DrawStatus.NO_LINK, state.status)
         assertNull(state.url)
         assertNull(state.lastUrl)
-        assertFalse(state.webVisible)
+        assertFalse(state.canvasVisible)
         assertNotNull(state.message)
         assertTrue(state.message!!.contains("/api/comfy/draw/"))
     }
@@ -83,7 +83,7 @@ class DrawStateTest {
             DrawEvent.PageLoaded,
         )
         assertEquals(DrawStatus.READY, loaded.status)
-        assertTrue(loaded.webVisible)
+        assertTrue(loaded.canvasVisible)
         assertNull(loaded.message)
     }
 
@@ -94,7 +94,7 @@ class DrawStateTest {
             DrawEvent.PageHttpError(410),
         )
         assertEquals(DrawStatus.ERROR, expired.status)
-        assertFalse(expired.webVisible)
+        assertFalse(expired.canvasVisible)
         assertTrue(expired.linkEntryVisible)
         assertTrue(expired.message!!.contains("expiré"))
         assertTrue(expired.message!!.contains("410"))
@@ -128,53 +128,36 @@ class DrawStateTest {
         assertTrue(pageExpired.message!!.contains("expiré"))
     }
 
-    // ── échecs SILENCIEUX de la WebView (écran vide sans message) ──────────
+    // ── échecs SILENCIEUX (écran vide sans message) ──────────────────────
 
     @Test
-    fun un_certificat_refuse_par_la_webview_affiche_un_message() {
-        // Défaut Android : `onReceivedSslError` annule le chargement sans rien
-        // dire → écran vide muet. On refuse le certificat ET on le dit.
-        val loading = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
-        val tls = reduceDraw(loading, DrawEvent.PageSslError)
-        assertEquals(DrawStatus.ERROR, tls.status)
-        assertFalse(tls.webVisible)
-        assertTrue(tls.linkEntryVisible)
-        assertTrue(tls.message!!.contains("certificat"))
-        assertEquals("le lien reste pour réessayer", relayLink, tls.url)
-    }
-
-    @Test
-    fun un_moteur_de_rendu_mort_ou_un_delai_depasse_affiche_un_message() {
+    fun un_delai_depasse_affiche_un_message() {
         val loading = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
 
-        val gone = reduceDraw(loading, DrawEvent.PageRendererGone)
-        assertEquals(DrawStatus.ERROR, gone.status)
-        assertTrue(gone.message!!.contains("Réessayer"))
-
-        // Chien de garde : la WebView n'a jamais rappelé → on rend la main
+        // Chien de garde : la session n'a jamais rappelé → on rend la main
         // plutôt que de laisser un écran vide.
         val timeout = reduceDraw(loading, DrawEvent.PageTimeout)
         assertEquals(DrawStatus.ERROR, timeout.status)
         assertTrue(timeout.message!!.contains("temps"))
-        assertFalse(timeout.webVisible)
+        assertFalse(timeout.canvasVisible)
+        assertTrue(timeout.linkEntryVisible)
+        assertEquals("le lien reste pour réessayer", relayLink, timeout.url)
     }
 
     @Test
-    fun les_echecs_de_la_webview_sans_lien_courant_sont_ignores() {
-        assertEquals(DrawState(), reduceDraw(DrawState(), DrawEvent.PageSslError))
-        assertEquals(DrawState(), reduceDraw(DrawState(), DrawEvent.PageRendererGone))
+    fun les_echecs_sans_lien_courant_sont_ignores() {
         assertEquals(DrawState(), reduceDraw(DrawState(), DrawEvent.PageTimeout))
+        assertEquals(DrawState(), reduceDraw(DrawState(), DrawEvent.PageNetworkError()))
     }
 
     @Test
-    fun un_echec_de_la_webview_apres_une_page_prete_ne_repasse_pas_en_chargement() {
+    fun un_echec_apres_une_session_prete_ne_repasse_pas_en_chargement() {
         val ready = reduceDraw(
             reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
             DrawEvent.PageLoaded,
         )
-        // Un `onPageFinished` tardif (about:blank, sous-page) ne doit pas
-        // ressusciter l'état prêt après une erreur.
-        val failed = reduceDraw(ready, DrawEvent.PageSslError)
+        // Un rappel tardif ne doit pas ressusciter l'état prêt après une erreur.
+        val failed = reduceDraw(ready, DrawEvent.PageTimeout)
         assertEquals(DrawStatus.ERROR, failed.status)
         assertEquals(DrawStatus.ERROR, reduceDraw(failed, DrawEvent.PageLoaded).status)
     }
@@ -227,6 +210,61 @@ class DrawStateTest {
             DrawEvent.PageHttpError(502, DrawReason.PACK_STATUS),
         )
         assertTrue(unexpected.message!!.contains("erreur"))
+    }
+
+    @Test
+    fun les_motifs_du_tunnel_du_relais_sont_mappes_explicitement() {
+        val loading = reduceDraw(DrawState(), DrawEvent.Open(relayLink))
+        // Aucun de ces motifs ne doit finir en « code brut » : chacun a son
+        // message, et aucun ne contient « Détail : ».
+        val cases = listOf(
+            Triple(503, DrawReason.TUNNEL_NOT_STARTED, "tunnel vers AI-Helper"),
+            Triple(503, DrawReason.TUNNEL_INACTIVE, "aucun pack n'écoute"),
+            Triple(504, DrawReason.TUNNEL_TIMEOUT, "par le tunnel"),
+            Triple(503, DrawReason.TUNNEL_BUSY, "occupé"),
+            Triple(403, DrawReason.TUNNEL_DENIED, "tunnel AI-Helper"),
+            Triple(413, DrawReason.TUNNEL_BODY_TOO_LARGE, "16 Mio"),
+            Triple(403, DrawReason.HOST_FORBIDDEN, "refusée"),
+            Triple(404, DrawReason.TOKEN_UNKNOWN, "n'existe pas"),
+            Triple(412, DrawReason.USER_NOT_CONFIGURED, "pour ce compte"),
+            Triple(413, DrawReason.PACK_TOO_LARGE, "taille maximale"),
+        )
+        for ((code, reason, expected) in cases) {
+            val state = reduceDraw(loading, DrawEvent.PageHttpError(code, reason))
+            assertEquals("$reason", DrawStatus.ERROR, state.status)
+            val message = state.message!!
+            assertTrue("$reason : message clair (${message})", message.contains(expected))
+            assertFalse("$reason : pas de « Détail : »", message.contains("Détail"))
+            assertTrue("$reason : le code reste pour le diagnostic", message.contains("HTTP $code"))
+        }
+    }
+
+    @Test
+    fun le_message_actionnable_du_serveur_passe_en_premier() {
+        // Le relais renvoie dans {"error"} la marche à suivre (tunnel, hôte
+        // interdit…) : elle doit ouvrir le message, pas être noyée en « Détail : ».
+        val actionable = "Renseignez l'URL du serveur et la clé API dans Paramètres ▸ AIH · Compte du pack."
+        val state = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageHttpError(503, DrawReason.TUNNEL_NOT_STARTED, actionable),
+        )
+        val message = state.message!!
+        assertTrue("le serveur parle en premier", message.startsWith(actionable))
+        assertTrue("le résumé de l'app suit", message.contains("Le pack ComfyUI n'a pas pu ouvrir le tunnel"))
+        assertTrue("le code reste", message.contains("HTTP 503"))
+        assertFalse("plus de « Détail : »", message.contains("Détail"))
+    }
+
+    @Test
+    fun l_expiration_nomme_la_node_AIHImageCanvas_et_son_bouton() {
+        val state = reduceDraw(
+            reduceDraw(DrawState(), DrawEvent.Open(relayLink)),
+            DrawEvent.PageHttpError(410),
+        )
+        val message = state.message!!
+        assertTrue(message, message.contains("AIHImageCanvas"))
+        assertTrue(message, message.contains("« Dessiner sur le téléphone »"))
+        assertFalse("ancien nom de node proscrit", message.contains("AIH Phone Canvas"))
     }
 
     @Test

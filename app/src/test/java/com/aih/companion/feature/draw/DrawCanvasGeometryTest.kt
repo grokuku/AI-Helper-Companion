@@ -118,6 +118,52 @@ class DrawCanvasGeometryTest {
     }
 
     @Test
+    fun le_double_tap_bascule_entre_image_entiere_et_zoom_100_ancre_sur_le_point() {
+        // Canvas 1000×1000 dans un viewport 500×500 : le fit est à l'échelle 0,5,
+        // donc le « 100 % » (1 px canvas = 1 px écran) vaut un zoom ×2.
+        val atFit = DrawView()
+        assertTrue(DrawCanvasGeometry.isFit(atFit))
+        assertEquals(2f, DrawCanvasGeometry.tapZoom(500f, 500f, 1000, 1000), 0.0001f)
+
+        val anchor = DrawPoint(400f, 300f)
+        val before = DrawCanvasGeometry.fit(500f, 500f, 1000, 1000, atFit)
+        val tapped = DrawCanvasGeometry.toNormalized(anchor.x, anchor.y, before, 1000, 1000)
+
+        val zoomed = DrawCanvasGeometry.toggleZoom(500f, 500f, 1000, 1000, atFit, anchor.x, anchor.y)
+        assertEquals("zoom 100 %", 2f, zoomed.zoom, 0.0001f)
+        assertFalse(DrawCanvasGeometry.isFit(zoomed))
+
+        val after = DrawCanvasGeometry.fit(
+            500f, 500f, 1000, 1000, DrawView(zoomed.zoom, zoomed.panX, zoomed.panY),
+        )
+        val screenAfter = DrawCanvasGeometry.toScreen(tapped, after, 1000, 1000)
+        assertEquals("le point double-cliqué reste sous le doigt", anchor.x, screenAfter.x, 0.01f)
+        assertEquals(anchor.y, screenAfter.y, 0.01f)
+
+        // Second double-tap : retour à l'image entière, recentrée.
+        val back = DrawCanvasGeometry.toggleZoom(
+            500f, 500f, 1000, 1000, DrawView(zoomed.zoom, zoomed.panX, zoomed.panY), anchor.x, anchor.y,
+        )
+        assertEquals(1f, back.zoom, 0.0001f)
+        assertEquals(0f, back.panX, 0.0001f)
+        assertEquals(0f, back.panY, 0.0001f)
+        assertTrue(DrawCanvasGeometry.isFit(back))
+    }
+
+    @Test
+    fun le_zoom_100_d_un_grand_canvas_est_le_vrai_1_pour_1() {
+        // Canvas 4000×4000 dans un viewport 1000×1000 : le fit est à 0,25, donc
+        // le 100 % (1:1) vaut un zoom ×4 — pas besoin du repli ×2.
+        assertEquals(4f, DrawCanvasGeometry.tapZoom(1000f, 1000f, 4000, 4000), 0.0001f)
+        // Inversement, un canvas déjà plus petit que l'écran (fit > 1:1) : le 100 %
+        // littéral tomberait sous ZOOM_MIN → repli ×2 pour que le geste agisse.
+        assertEquals(2f, DrawCanvasGeometry.tapZoom(1000f, 1000f, 400, 400), 0.0001f)
+        // Viewport inconnu : aucune bascule ne fait planter.
+        val unchanged = DrawCanvasGeometry.toggleZoom(0f, 0f, 1000, 1000, DrawView(), 10f, 10f)
+        assertEquals(DrawView(), unchanged)
+    }
+
+    @Test
     fun un_viewport_nul_ou_un_canvas_absent_ne_fait_pas_planter() {
         val empty = DrawCanvasGeometry.fit(0f, 0f, 0, 0, DrawView())
         assertEquals(1f, empty.scale, 0.0001f)

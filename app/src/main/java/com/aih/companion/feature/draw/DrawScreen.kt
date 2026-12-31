@@ -55,16 +55,17 @@ private const val DRAW_LOAD_TIMEOUT_MS = 30_000L
 /**
  * Onglet Dessin (P3) : dessiner sur le téléphone avec l'application.
  *
- * La node ComfyUI « AIH Phone Canvas » affiche un QR code dont l'URL porte le
- * jeton de la session (`/api/comfy/draw/<jeton>` en relais, `/aih/draw/<jeton>`
- * en direct sur le pack). Cet écran :
+ * La node ComfyUI « AIHImageCanvas » (bouton « Dessiner sur le téléphone »)
+ * affiche un QR code dont l'URL porte le jeton de la session
+ * (`/api/comfy/draw/<jeton>` en relais, `/aih/draw/<jeton>` en direct sur le
+ * pack). Cet écran :
  *
  *  1. laisse SCANNER le QR code (caméra, permission à l'exécution) ou COLLER
  *     le lien ; le lien est validé (http/https + chemin de dessin) — le QR ne
  *     sert qu'à récupérer le JETON et l'adresse ;
  *  2. RÉSOUT le mode (direct sur le réseau local ou relais AI-Helper) ;
- *  3. ouvre l'écran de dessin NATIF ([DrawCanvasScreen], Compose — aucune
- *     WebView) : canvas, gestes, outils, envoi du PNG par multipart ;
+ *  3. ouvre l'écran de dessin NATIF ([DrawCanvasScreen], Compose) : canvas,
+ *     gestes, outils, envoi du PNG par multipart ;
  *  4. gère les états : pas de lien, résolution, chargement de la session,
  *     erreur réseau / session expirée (410), retour à la saisie ;
  *  5. mémorise le dernier lien pour rouvrir vite.
@@ -87,7 +88,7 @@ fun DrawScreen(
     val launchScan: () -> Unit = {
         val options = ScanOptions()
             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setPrompt("Scannez le QR code de la node AIH Phone Canvas")
+            .setPrompt("Scannez le QR code de la node AIHImageCanvas")
             .setBeepEnabled(false)
             .setOrientationLocked(false)
         try {
@@ -221,9 +222,9 @@ private fun DrawLinkEntry(
             color = MaterialTheme.colorScheme.primary,
         )
         Text(
-            text = "Sur la node « AIH Phone Canvas », affiche le QR code puis scanne-le : " +
-                "le canvas de dessin s'ouvre directement dans l'application, sur l'image " +
-                "courante de la node.",
+            text = "Sur la node « AIHImageCanvas », clique sur « Dessiner sur le téléphone » " +
+                "puis scanne le QR code : le canvas de dessin s'ouvre directement dans " +
+                "l'application, sur l'image courante de la node.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -306,7 +307,7 @@ private fun DrawLinkEntry(
                 )
             }
             Text(
-                text = "Le lien reste valable tant que la node « AIH Phone Canvas » est ouverte : " +
+                text = "Le lien reste valable tant que la node « AIHImageCanvas » est ouverte : " +
                     "tu peux envoyer plusieurs dessins de suite.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -2,6 +2,7 @@ package com.aih.companion.core.prefs
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -119,11 +120,26 @@ class AppPrefsTest {
     @Test
     fun l_ancienne_case_preferer_le_direct_devient_un_mode_de_transport() {
         // Cochée (ou absente) → AUTO (sonde puis relais), décochée → PROXY.
-        val on = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_PREFER_DIRECT to "1"))
-        assertEquals(TransportMode.AUTO, appPrefs(on).read().transportMode)
+        val onStore = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_PREFER_DIRECT to "1"))
+        assertEquals(TransportMode.AUTO, appPrefs(onStore).read().transportMode)
+        assertFalse(
+            "migration unique : l'ancienne clé est retirée",
+            onStore.snapshot().containsKey(AppPrefs.KEY_PREFER_DIRECT),
+        )
+        assertEquals("AUTO", onStore.getString(AppPrefs.KEY_TRANSPORT))
 
-        val off = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_PREFER_DIRECT to "0"))
-        assertEquals(TransportMode.PROXY, appPrefs(off).read().transportMode)
+        val offStore = InMemoryKeyValueStore(mapOf(AppPrefs.KEY_PREFER_DIRECT to "0"))
+        assertEquals(TransportMode.PROXY, appPrefs(offStore).read().transportMode)
+        assertFalse(
+            "migration unique : l'ancienne clé est retirée",
+            offStore.snapshot().containsKey(AppPrefs.KEY_PREFER_DIRECT),
+        )
+        assertEquals(
+            "le mode converti est PERSISTÉ (sinon PROXY redeviendrait AUTO à la lecture suivante)",
+            "PROXY",
+            offStore.getString(AppPrefs.KEY_TRANSPORT),
+        )
+        assertEquals(TransportMode.PROXY, appPrefs(offStore).read().transportMode)
 
         // Un mode explicitement choisi fait toujours foi sur l'ancienne case.
         val explicit = InMemoryKeyValueStore(
@@ -142,6 +158,15 @@ class AppPrefsTest {
     }
 
     @Test
+    fun l_instantane_vierge_et_la_lecture_vierge_ont_le_meme_mode_par_defaut() {
+        // AppSettings() (UI, avant toute écriture) ne doit pas contredire
+        // TransportMode.DEFAULT : les deux valent AUTO.
+        assertEquals(TransportMode.AUTO, AppSettings().transportMode)
+        assertEquals(TransportMode.DEFAULT, AppSettings().transportMode)
+        assertEquals(TransportMode.DEFAULT, appPrefs().read().transportMode)
+    }
+
+    @Test
     fun le_KO_du_direct_est_memorise_puis_efface_avec_les_reglages() {
         val store = InMemoryKeyValueStore()
         val prefs = appPrefs(store)
@@ -156,6 +181,45 @@ class AppPrefsTest {
         prefs.clear()
         assertEquals("", prefs.getComfyUrl())
         assertEquals(0L, prefs.getDirectKoUntil())
+    }
+
+    @Test
+    fun le_fond_du_canvas_et_la_transparence_sont_enregistres_et_relus() {
+        val store = InMemoryKeyValueStore()
+        val prefs = appPrefs(store)
+
+        // Rien d'enregistré : aucune valeur imposée (l'appelant retombe sur son défaut).
+        assertNull(prefs.getDrawPaperColor())
+        assertFalse("fond plein par défaut", prefs.getDrawPaperTransparent())
+
+        prefs.setDrawPaperColor(0xFFE6D5BC.toInt())
+        assertEquals(0xFFE6D5BC.toInt(), prefs.getDrawPaperColor())
+        assertEquals("#FFE6D5BC", store.getString(AppPrefs.KEY_DRAW_PAPER))
+
+        val other = appPrefs(store)
+        assertEquals("relu par une nouvelle instance", 0xFFE6D5BC.toInt(), other.getDrawPaperColor())
+
+        prefs.setDrawPaperTransparent(true)
+        assertTrue(prefs.getDrawPaperTransparent())
+        assertTrue("relu par une nouvelle instance", appPrefs(store).getDrawPaperTransparent())
+        prefs.setDrawPaperTransparent(false)
+        assertFalse(prefs.getDrawPaperTransparent())
+
+        prefs.clear()
+        assertNull(prefs.getDrawPaperColor())
+        assertFalse(prefs.getDrawPaperTransparent())
+    }
+
+    @Test
+    fun un_fond_illisible_ou_incomplet_est_ignore() {
+        // Valeurs abîmées : jamais d'exception, `null` (l'appelant met son défaut).
+        for (raw in listOf("", "  ", "rouge", "#12", "#1234567", "#GGGGGG", "rgb(0,0,0)")) {
+            val prefs = appPrefs(InMemoryKeyValueStore(mapOf(AppPrefs.KEY_DRAW_PAPER to raw)))
+            assertNull("valeur refusée : '$raw'", prefs.getDrawPaperColor())
+        }
+        // #RRGGBB (6 chiffres) est accepté et rendu opaque.
+        val short = appPrefs(InMemoryKeyValueStore(mapOf(AppPrefs.KEY_DRAW_PAPER to "#e6d5bc")))
+        assertEquals(0xFFE6D5BC.toInt(), short.getDrawPaperColor())
     }
 
     @Test

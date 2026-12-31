@@ -7,7 +7,7 @@ enum class DrawStatus {
 
     /**
      * Résolution en cours : on sonde le pack ComfyUI local (`≤ ~2,5 s`) AVANT
-     * d'ouvrir la WebView, pour choisir entre direct et relais.
+     * d'ouvrir la session, pour choisir entre direct et relais.
      */
     RESOLVING,
 
@@ -17,11 +17,11 @@ enum class DrawStatus {
     /** Canvas natif affiché : l'utilisateur dessine puis envoie (multi-envoi). */
     READY,
 
-    /** Échec (lien refusé, page expirée 410, réseau) : écran d'erreur + réessai. */
+    /** Échec (lien refusé, session expirée 410, réseau) : écran d'erreur + réessai. */
     ERROR,
 }
 
-/** Mode de connexion de la page de dessin. */
+/** Mode de connexion de la session de dessin. */
 enum class DrawMode(val label: String) {
     /** Relais AI-Helper (URL du QR code) ou tunnel : joignable de partout. */
     RELAY("relais"),
@@ -72,7 +72,7 @@ object DrawNotice {
     const val BAD_BASE =
         "Adresse du pack ComfyUI invalide dans les Réglages : passage par le relais AI-Helper."
 
-    /** Bascule automatique direct → relais (échec réseau, TLS ou chien de garde). */
+    /** Bascule automatique direct → relais (échec réseau, certificat refusé ou chien de garde). */
     const val FALLBACK_RELAY =
         "Connexion directe impossible : passage par le relais AI-Helper."
 
@@ -81,12 +81,13 @@ object DrawNotice {
         "Le relais n'atteint pas le pack ComfyUI : tentative directe sur le réseau local."
 }
 
-/** Causes d'échec de la page de dessin (messages français prêts à afficher). */
+/** Causes d'échec de l'ouverture du dessin (messages français prêts à afficher). */
 enum class DrawFailure(val message: String) {
     /** Session expirée ou inconnue : le pack répond 410. */
     EXPIRED(
         "Cette session de dessin a expiré (410). " +
-            "Relance la node AIH Phone Canvas pour obtenir un nouveau QR code."
+            "Relance la node AIHImageCanvas (bouton « Dessiner sur le téléphone ») " +
+            "pour obtenir un nouveau QR code."
     ),
 
     /**
@@ -100,7 +101,38 @@ enum class DrawFailure(val message: String) {
             "Admin → Global → Relais ComfyUI, ou ouvre le lien direct de la node."
     ),
 
-    /** Le relais répond, mais le pack est injoignable (hôte mort, portail…). */
+    /**
+     * 412 du relais : aucune configuration ComfyUI pour CE compte (le pack de
+     * l'utilisateur n'est pas enregistré côté AI-Helper).
+     */
+    USER_NOT_CONFIGURED(
+        "Aucune adresse de pack ComfyUI n'est enregistrée pour ce compte côté " +
+            "AI-Helper : renseigne-la dans Paramètres ▸ ComfyUI, ou ouvre le lien " +
+            "direct de la node."
+    ),
+
+    /**
+     * 403 ``host_forbidden`` : l'adresse du pack enregistrée côté AI-Helper
+     * est refusée par la politique anti-SSRF (http ou hôte privé interdit).
+     */
+    HOST_FORBIDDEN(
+        "L'adresse du pack ComfyUI enregistrée dans AI-Helper est refusée (http ou " +
+            "adresse privée interdits). Indique l'adresse du pack dans les Réglages " +
+            "de l'app (mode direct), ou demande à l'admin d'autoriser les hôtes " +
+            "privés (comfy_allow_private_hosts)."
+    ),
+
+    /**
+     * 404 ``token_unknown`` : le jeton n'existe pas (ou plus) côté relais —
+     * node relancée, QR périmé, ou jeton d'un autre compte.
+     */
+    TOKEN_UNKNOWN(
+        "Ce lien de dessin n'existe pas (ou plus) côté relais AI-Helper (404) : " +
+            "relance la node AIHImageCanvas (bouton « Dessiner sur le téléphone ») " +
+            "pour obtenir un nouveau QR code."
+    ),
+
+    /** Le pack est injoignable depuis le relais (hôte mort, portail…). */
     PACK_UNREACHABLE(
         "Le relais AI-Helper répond, mais le pack ComfyUI n'est pas joignable " +
             "depuis lui (hôte hors ligne ou protégé par un portail de connexion)."
@@ -109,21 +141,27 @@ enum class DrawFailure(val message: String) {
     /** Le pack (ou le relais) n'a pas répondu dans le délai imparti. */
     PACK_TIMEOUT("Le serveur ComfyUI n'a pas répondu à temps : réessaie dans un instant."),
 
-    /** Le pack a répondu autre chose que la page (statut inattendu, 5xx…). */
+    /** Le pack a répondu autre chose que la réponse attendue (statut inattendu, 5xx…). */
     PACK_UNEXPECTED(
         "Le serveur ComfyUI a répondu par une erreur : vérifie le pack et " +
             "l'URL du pack configurée côté AI-Helper."
     ),
 
+    /** Le pack refuse l'image envoyée : au-delà de sa taille maximale (413). */
+    PACK_TOO_LARGE(
+        "L'image dépasse la taille maximale acceptée par le pack ComfyUI (413) : " +
+            "réduis la résolution du canvas et renvoie."
+    ),
+
     /** 401/403 : un portail de connexion (Authentik) a intercepté le chemin. */
     ACCESS_DENIED(
-        "Accès refusé par un portail de connexion (Authentik ?) : le chemin de la " +
-            "page de dessin doit être exempté d'authentification."
+        "Accès refusé par un portail de connexion (Authentik ?) : le chemin du " +
+            "dessin (/api/comfy/draw/) doit être exempté d'authentification."
     ),
 
     /** 503/502 d'un intermédiaire (reverse proxy) sur un lien direct vers le pack. */
     UNAVAILABLE(
-        "Le serveur qui héberge la page de dessin est momentanément indisponible " +
+        "Le serveur qui héberge le relais de dessin est momentanément indisponible " +
             "(proxy ou pack arrêté ?)."
     ),
 
@@ -148,26 +186,55 @@ enum class DrawFailure(val message: String) {
     PAGE("Le dessin n'a pas pu s'ouvrir."),
 
     /**
-     * Certificat refusé par la WebView (`onReceivedSslError`). Le défaut Android
-     * annule le chargement SANS rien dire : sans ce cas, l'écran resterait vide
-     * et muet. On n'accepte jamais le certificat (sécurité).
+     * Le pack a DÉCLARÉ ne pas avoir pu ouvrir son tunnel vers AI-Helper (clé
+     * API / URL du serveur absents côté pack, ou ComfyUI introuvable) : aucun
+     * repli HTTP n'existe, il faut corriger les réglages du pack.
      */
-    TLS(
-        "Le téléphone refuse le certificat du serveur (auto-signé, expiré ou " +
-            "nom d'hôte absent). Ouvre le lien direct http:// du pack sur le " +
-            "réseau local, ou installe un certificat valide."
-    ),
-
-    /** Le moteur de rendu de la WebView est mort (mémoire) : page inaffichable. */
-    RENDERER(
-        "Le moteur d'affichage de la page de dessin s'est arrêté. " +
-            "Appuie sur Réessayer pour recharger la page."
+    TUNNEL_NOT_STARTED(
+        "Le pack ComfyUI n'a pas pu ouvrir le tunnel vers AI-Helper : renseigne " +
+            "l'URL du serveur et la clé API dans Paramètres ▸ AIH · Compte du pack, " +
+            "vérifie que ComfyUI tourne, puis relance le QR code."
     ),
 
     /**
-     * La page n'a toujours pas fini de charger au bout du délai : la WebView
-     * peut rester muette (moteur bloqué, réseau à moitié ouvert). Mieux vaut un
-     * message qu'un écran vide.
+     * Aucun pack n'écoute le tunnel pour ce compte (tunnel non enregistré ou
+     * plus aucun long-poll en attente) : la node n'est pas ouverte.
+     */
+    TUNNEL_INACTIVE(
+        "Le pack ComfyUI n'est pas branché au tunnel AI-Helper : aucun pack n'écoute " +
+            "le tunnel pour ce compte. Ouvre la node AIHImageCanvas (bouton " +
+            "« Dessiner sur le téléphone »), vérifie que ComfyUI tourne, puis " +
+            "relance le QR code."
+    ),
+
+    /** Le pack écoute le tunnel mais n'a pas rendu son résultat dans le délai. */
+    TUNNEL_TIMEOUT(
+        "Le pack ComfyUI n'a pas répondu à temps par le tunnel AI-Helper : réessaie " +
+            "dans un instant (si cela dure, vérifie que ComfyUI tourne et relance le " +
+            "QR code)."
+    ),
+
+    /** File du tunnel pleine (trop de requêtes en attente pour ce pack). */
+    TUNNEL_BUSY(
+        "Le pack ComfyUI est occupé (file du tunnel AI-Helper pleine) : réessaie " +
+            "dans un instant."
+    ),
+
+    /** Le pack a refusé la requête relayée par le tunnel (403). */
+    TUNNEL_DENIED(
+        "Le pack ComfyUI a refusé la requête relayée par le tunnel AI-Helper (403) : " +
+            "vérifie la session de la node puis relance le QR code."
+    ),
+
+    /** Corps de la requête (ou réponse) au-delà du plafond du tunnel (16 Mio). */
+    TUNNEL_BODY_TOO_LARGE(
+        "L'image dépasse le plafond du tunnel AI-Helper (16 Mio) : réduis la " +
+            "résolution du canvas et renvoie."
+    ),
+
+    /**
+     * La session n'a pas fini de s'ouvrir au bout du délai (serveur muet, moteur
+     * bloqué, réseau à moitié ouvert) : mieux vaut un message qu'un écran vide.
      */
     TIMEOUT(
         "La session de dessin ne s'est pas ouverte à temps : vérifie que le " +
@@ -181,23 +248,37 @@ enum class DrawFailure(val message: String) {
  */
 object DrawReason {
     const val TOKEN_INVALID = "token_invalid"
+    const val TOKEN_UNKNOWN = "token_unknown"
     const val RELAY_NOT_CONFIGURED = "relay_not_configured"
+    const val USER_NOT_CONFIGURED = "user_not_configured"
+    const val HOST_FORBIDDEN = "host_forbidden"
     const val PACK_UNREACHABLE = "pack_unreachable"
     const val PACK_TIMEOUT = "pack_timeout"
     const val PACK_REDIRECT = "pack_redirect"
     const val PACK_STATUS = "pack_status"
     const val PACK_TOO_LARGE = "pack_too_large"
+    const val TUNNEL_NOT_STARTED = "tunnel_not_started"
+    const val TUNNEL_INACTIVE = "tunnel_inactive"
+    const val TUNNEL_TIMEOUT = "tunnel_timeout"
+    const val TUNNEL_BUSY = "tunnel_busy"
+    const val TUNNEL_DENIED = "tunnel_denied"
+    const val TUNNEL_BODY_TOO_LARGE = "tunnel_body_too_large"
 }
 
 /**
- * Message affiché pour une réponse HTTP en erreur de la page de dessin.
+ * Message affiché pour une réponse HTTP en erreur de l'ouverture du dessin.
  *
  * Le MOTIF vient d'abord de [reason] (en-tête ``X-AIH-Reason`` du relais,
  * l'information la plus sûre) ; à défaut, du code seul et de [relayed] (un
  * 503 sur le relais = « pas d'URL de pack configurée », un 503 en direct =
  * proxy/portail devant le pack ; un 404 en direct = jeton inconnu du pack).
- * Le code reste en fin de message pour le diagnostic, suivi du message du
- * serveur ([detail]) quand il y en a un.
+ *
+ * Le message du SERVEUR ([detail] : corps ``{"error": "…"}``) passe EN
+ * PREMIER quand il apprend quelque chose : côté relais, ces textes sont
+ * ACTIONNABLES (« renseignez l'URL du serveur et la clé API… », « ouvrez la
+ * node… ») et les enterrer dans un « Détail : … » final priverait
+ * l'utilisateur de la marche à suivre. Le résumé de l'app suit en explication,
+ * et le code reste en fin de message pour le diagnostic.
  */
 fun drawHttpErrorMessage(
     code: Int,
@@ -207,11 +288,21 @@ fun drawHttpErrorMessage(
 ): String {
     if (code == 410) return DrawFailure.EXPIRED.message
     val failure = when (reason?.trim()?.lowercase()) {
+        DrawReason.TOKEN_INVALID -> DrawFailure.HTTP
+        DrawReason.TOKEN_UNKNOWN -> DrawFailure.TOKEN_UNKNOWN
         DrawReason.RELAY_NOT_CONFIGURED -> DrawFailure.RELAY_NOT_CONFIGURED
+        DrawReason.USER_NOT_CONFIGURED -> DrawFailure.USER_NOT_CONFIGURED
+        DrawReason.HOST_FORBIDDEN -> DrawFailure.HOST_FORBIDDEN
         DrawReason.PACK_UNREACHABLE, DrawReason.PACK_REDIRECT -> DrawFailure.PACK_UNREACHABLE
         DrawReason.PACK_TIMEOUT -> DrawFailure.PACK_TIMEOUT
-        DrawReason.PACK_TOO_LARGE, DrawReason.PACK_STATUS -> DrawFailure.PACK_UNEXPECTED
-        DrawReason.TOKEN_INVALID -> DrawFailure.HTTP
+        DrawReason.PACK_TOO_LARGE -> DrawFailure.PACK_TOO_LARGE
+        DrawReason.PACK_STATUS -> DrawFailure.PACK_UNEXPECTED
+        DrawReason.TUNNEL_NOT_STARTED -> DrawFailure.TUNNEL_NOT_STARTED
+        DrawReason.TUNNEL_INACTIVE -> DrawFailure.TUNNEL_INACTIVE
+        DrawReason.TUNNEL_TIMEOUT -> DrawFailure.TUNNEL_TIMEOUT
+        DrawReason.TUNNEL_BUSY -> DrawFailure.TUNNEL_BUSY
+        DrawReason.TUNNEL_DENIED -> DrawFailure.TUNNEL_DENIED
+        DrawReason.TUNNEL_BODY_TOO_LARGE -> DrawFailure.TUNNEL_BODY_TOO_LARGE
         else -> when (code) {
             401, 403 -> DrawFailure.ACCESS_DENIED
             404 -> if (relayed) DrawFailure.HTTP else DrawFailure.NOT_FOUND_DIRECT
@@ -225,12 +316,12 @@ fun drawHttpErrorMessage(
         }
     }
     val cause = detail?.trim().orEmpty()
-    val suffix = when {
-        cause.isEmpty() -> ""
-        failure.message.contains(cause, ignoreCase = true) -> ""
-        else -> " Détail : $cause"
+    return when {
+        cause.isEmpty() -> "${failure.message} (HTTP $code)"
+        failure.message.contains(cause, ignoreCase = true) -> "${failure.message} (HTTP $code)"
+        // Le message du serveur (actionnable) d'abord, le résumé ensuite.
+        else -> "$cause\n${failure.message} (HTTP $code)"
     }
-    return "${failure.message} (HTTP $code)$suffix"
 }
 
 /**
@@ -257,7 +348,7 @@ fun drawNetworkErrorMessage(url: String?, detail: String? = null, relayed: Boole
  */
 data class DrawState(
     val status: DrawStatus = DrawStatus.NO_LINK,
-    /** Lien normalisé en cours d'ouverture (null hors WebView). */
+    /** Lien normalisé de la session ouverte (null hors session). */
     val url: String? = null,
     /** Jeton de session extrait du lien. */
     val token: String? = null,
@@ -267,13 +358,17 @@ data class DrawState(
     val message: String? = null,
     /** Texte du champ « coller le lien ». */
     val pasted: String = "",
-    /** Langue `l=` du lien courant (fr par défaut). */
-    val language: String = DrawLink.DEFAULT_LANG,
+    /**
+     * Langue `l=` des anciens QR codes (défaut : [DrawLink.LEGACY_LANG]). La page
+     * web du pack a disparu : le paramètre est conservé dans le lien normalisé
+     * mais n'a plus d'effet sur le dessin natif (en français).
+     */
+    val language: String = DrawLink.LEGACY_LANG,
     /** Mode de l'URL courante (null tant qu'aucune URL n'est choisie). */
     val mode: DrawMode? = null,
     /** Lien du QR (relais AI-Helper) : cible du repli quand le direct échoue. */
     val relayUrl: String? = null,
-    /** Page DIRECTE connue pour ce jeton : cible du repli quand le relais échoue (502/504). */
+    /** Cible DIRECTE connue pour ce jeton : cible du repli quand le relais échoue (502/504). */
     val directUrl: String? = null,
     /** Vrai quand la bascule automatique a déjà eu lieu pour ce lien (UNE seule). */
     val switched: Boolean = false,
@@ -288,12 +383,6 @@ data class DrawState(
     /** L'écran de dessin NATIF (canvas Compose) n'est monté que là. */
     val canvasVisible: Boolean
         get() = url != null && (status == DrawStatus.LOADING || status == DrawStatus.READY)
-
-    /**
-     * Ancien nom de [canvasVisible] (l'écran de dessin était une WebView) : gardé
-     * pour ne pas casser les tests de la machine à états.
-     */
-    val webVisible: Boolean get() = canvasVisible
 
     /** Résolution en cours (sonde du pack) : ni saisie ni canvas. */
     val resolving: Boolean get() = status == DrawStatus.RESOLVING
@@ -325,7 +414,7 @@ sealed class DrawEvent {
     ) : DrawEvent()
 
     /**
-     * Résolution terminée : on ouvre la WebView sur l'URL choisie.
+     * Résolution terminée : on ouvre la session de dessin sur l'URL choisie.
      *
      * @param token jeton de la résolution : une résolution périmée (l'utilisateur
      *   a ouvert un autre lien entre-temps) est ignorée.
@@ -345,20 +434,14 @@ sealed class DrawEvent {
 
     /**
      * Le serveur n'a pas pu être joint (réseau coupé, port fermé, timeout,
-     * TLS refusé…) : [detail] porte la cause technique.
+     * certificat refusé…) : [detail] porte la cause technique.
      */
     data class PageNetworkError(val detail: String? = null) : DrawEvent()
 
-    /** Certificat TLS refusé par la WebView (échec silencieux par défaut). */
-    object PageSslError : DrawEvent()
-
-    /** Le moteur de rendu de la WebView s'est arrêté (page devenue inaffichable). */
-    object PageRendererGone : DrawEvent()
-
-    /** La page n'a pas fini de charger dans le délai imparti. */
+    /** La session n'a pas fini de s'ouvrir dans le délai imparti. */
     object PageTimeout : DrawEvent()
 
-    /** Le jeton a été consommé (envoi réussi) ou expiré : la page est périmée. */
+    /** Le jeton a été consommé (envoi réussi) ou expiré : la session est périmée. */
     object PageExpired : DrawEvent()
 
     /** Retour à l'écran de saisie du lien. */
@@ -373,7 +456,7 @@ sealed class DrawEvent {
 
 /**
  * Bascule automatique UNIQUE vers le relais quand le DIRECT échoue au chargement
- * (erreur réseau, TLS refusé ou chien de garde). `null` si elle n'est pas
+ * (erreur réseau ou chien de garde). `null` si elle n'est pas
  * possible (mode relais, pas de lien de relais, bascule déjà consommée, ou
  * surtout : mode « Direct ComfyUI » où le repli est INTERDIT).
  */
@@ -417,7 +500,7 @@ private fun fallbackToDirect(state: DrawState, code: Int): DrawState? {
 fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
     is DrawEvent.Restore -> {
         val restored = event.lastUrl?.let { DrawLink.normalize(it) }
-        state.copy(lastUrl = restored, language = DrawLink.languageOf(restored))
+        state.copy(lastUrl = restored, language = DrawLink.legacyLangOf(restored))
     }
 
     is DrawEvent.DraftChanged -> state.copy(pasted = event.text)
@@ -425,7 +508,7 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
     is DrawEvent.Open -> when (val result = DrawLink.validate(event.raw)) {
         is DrawLinkResult.Valid -> {
             // Le QR pointe sur le relais : on RÉSOUT d'abord (sonde du pack local)
-            // → la WebView ne s'ouvre qu'une fois le mode connu (pas de faux
+            // → la session ne s'ouvre qu'une fois le mode connu (pas de faux
             // timeout du chien de garde pendant la sonde).
             val resolving = event.resolve && result.relayed
             state.copy(
@@ -433,7 +516,7 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
                 url = if (resolving) null else result.url,
                 token = result.token,
                 lastUrl = result.url,
-                language = DrawLink.languageOf(result.url),
+                language = DrawLink.legacyLangOf(result.url),
                 mode = when {
                     resolving -> null
                     result.relayed -> DrawMode.RELAY
@@ -449,7 +532,7 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
             )
         }
 
-        // Lien refusé : ni la WebView ni le dernier lien ne changent.
+        // Lien refusé : ni la session ni le dernier lien ne changent.
         is DrawLinkResult.Invalid -> state.copy(message = result.message)
     }
 
@@ -506,21 +589,6 @@ fun reduceDraw(state: DrawState, event: DrawEvent): DrawState = when (event) {
                 status = DrawStatus.ERROR,
                 message = drawNetworkErrorMessage(state.url, event.detail),
             )
-    }
-
-    is DrawEvent.PageSslError -> if (state.url == null) {
-        state
-    } else {
-        // Un certificat refusé sur le pack LOCAL est un échec de chargement du
-        // direct : le relais AI-Helper (certificat valide) reste joignable.
-        fallbackToRelay(state)
-            ?: state.copy(status = DrawStatus.ERROR, message = DrawFailure.TLS.message)
-    }
-
-    is DrawEvent.PageRendererGone -> if (state.url == null) {
-        state
-    } else {
-        state.copy(status = DrawStatus.ERROR, message = DrawFailure.RENDERER.message)
     }
 
     is DrawEvent.PageTimeout -> if (state.url == null) {

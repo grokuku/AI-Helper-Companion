@@ -35,6 +35,12 @@ object DrawCanvasGeometry {
     const val ZOOM_MIN = 1f
     const val ZOOM_MAX = 8f
 
+    /**
+     * Zoom « 100 % » : 1 pixel du canvas = 1 pixel de l'écran. Rapporté à
+     * l'échelle « contain » de base, cela vaut `1 / base` (voir [tapZoom]).
+     */
+    private const val ZOOM_100_TOLERANCE = 1e-3f
+
     private const val EPS = 1e-4f
 
     /** Placement courant du canvas dans un viewport de [viewportW] × [viewportH] px. */
@@ -113,6 +119,64 @@ object DrawCanvasGeometry {
         val panY = centroidY - origin.y - (centroidY - origin.y - view.panY) * ratio + panDy
         val clamped = clampPan(viewportW, viewportH, canvasW, canvasH, next, panX, panY)
         return DrawView(next, clamped.x, clamped.y)
+    }
+
+    /** Vrai si la vue montre l'image ENTIÈRE (ajustée au viewport, sans décalage). */
+    fun isFit(view: DrawView): Boolean =
+        kotlin.math.abs(view.zoom.coerceIn(ZOOM_MIN, ZOOM_MAX) - ZOOM_MIN) < ZOOM_100_TOLERANCE &&
+            kotlin.math.abs(view.panX) < 0.5f &&
+            kotlin.math.abs(view.panY) < 0.5f
+
+    /**
+     * Zoom « 100 % » (1 px du canvas = 1 px écran) exprimé dans l'échelle
+     * relative du canvas, borné à [ZOOM_MIN]..[ZOOM_MAX].
+     *
+     * Sur un téléphone, l'image ajustée (« contain ») est souvent DÉJÀ à peu
+     * près 1:1 (`base ≈ 1`) : le 100 % littéral tomberait alors sous [ZOOM_MIN]
+     * et un double-tap n'aurait aucun effet visible. Dans ce cas on vise ×2
+     * (le zoom minimal qui grossit vraiment).
+     */
+    fun tapZoom(viewportW: Float, viewportH: Float, canvasW: Int, canvasH: Int): Float {
+        val base = baseScale(viewportW, viewportH, canvasW, canvasH)
+        val hundred = if (base > 0f) (1f / base).coerceIn(ZOOM_MIN, ZOOM_MAX) else ZOOM_MAX
+        return if (hundred > ZOOM_MIN + ZOOM_100_TOLERANCE) {
+            hundred
+        } else {
+            (ZOOM_MIN * 2f).coerceAtMost(ZOOM_MAX)
+        }
+    }
+
+    /**
+     * Bascule du DOUBLE-TAP en mode « Déplacer » : image entière (fit) ↔ zoom
+     * 100 % (voir [tapZoom]).
+     *
+     * Le zoom se fait À L'ENDROIT DU POINT TOUCHÉ : le point du canvas sous le
+     * doigt reste sous le doigt (comme un pincement centré sur [anchorX]/[anchorY]),
+     * dans la mesure où le bornage du déplacement le permet.
+     */
+    fun toggleZoom(
+        viewportW: Float,
+        viewportH: Float,
+        canvasW: Int,
+        canvasH: Int,
+        view: DrawView,
+        anchorX: Float,
+        anchorY: Float,
+    ): DrawView {
+        if (viewportW <= 0f || viewportH <= 0f || canvasW <= 0 || canvasH <= 0) return view
+        if (isFit(view)) {
+            val target = tapZoom(viewportW, viewportH, canvasW, canvasH)
+            val base = baseScale(viewportW, viewportH, canvasW, canvasH)
+            val origin = originOf(viewportW, viewportH, canvasW, canvasH, base)
+            val current = view.zoom.coerceIn(ZOOM_MIN, ZOOM_MAX)
+            val ratio = if (current > 0f) target / current else 1f
+            val panX = anchorX - origin.x - (anchorX - origin.x - view.panX) * ratio
+            val panY = anchorY - origin.y - (anchorY - origin.y - view.panY) * ratio
+            val clamped = clampPan(viewportW, viewportH, canvasW, canvasH, target, panX, panY)
+            return DrawView(target, clamped.x, clamped.y)
+        }
+        // Déjà zoomé : retour à l'image entière, recentrée.
+        return DrawView(ZOOM_MIN, 0f, 0f)
     }
 
     /**
