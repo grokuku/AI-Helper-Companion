@@ -22,10 +22,13 @@ import kotlinx.coroutines.withContext
  *
  *  1. ouvrir la session : `GET …/draw/<jeton>/image` (c'est l'appel qui CONNECTE
  *     la session côté pack ET rend l'image courante de la node — 204 = aucune
- *     image, le canvas s'ouvre vierge), puis lire la cible + les réglages ;
- *  2. dispatcher les gestes de l'écran vers le reducer ;
+ *     image, le canvas s'ouvre vierge), puis lire les réglages + la cible ;
+ *  2. dispatcher les gestes de l'écran vers le reducer, et les RÉGLAGES DE
+ *     RÉSOLUTION (mêmes widgets que la node) vers `GET …/node-image/size`, qui
+ *     est la SOURCE UNIQUE de la cible (aucune formule dans l'app) ;
  *  3. envoyer le PNG en multipart (une session peut servir PLUSIEURS FOIS :
- *     après un envoi réussi on reste sur le canvas et on peut redessiner).
+ *     après un envoi réussi on reste sur le canvas et on peut redessiner), avec
+ *     les six réglages + le mode de conversion pour que la node se synchronise.
  *
  * @param prefs préférences de l'app : le FOND choisi dans la fenêtre « couleur »
  *   (couleur + « fond transparent ») y est enregistré et devient le défaut des
@@ -56,6 +59,7 @@ class DrawCanvasViewModel(
     private var openedUrl: String? = null
     private var loadJob: Job? = null
     private var sendJob: Job? = null
+    private var sizeJob: Job? = null
     private var importCounter = 0
     /** Taille du viewport du canvas (px écran), pour ancrer le zoom. */
     private var viewportW = 0f
@@ -77,6 +81,7 @@ class DrawCanvasViewModel(
         openedUrl = url
         loadJob?.cancel()
         sendJob?.cancel()
+        sizeJob?.cancel()
         importCounter = 0
         _images.value = emptyMap()
         // Fond enregistré dans les préférences : il devient le défaut de CHAQUE
@@ -133,7 +138,24 @@ class DrawCanvasViewModel(
             )
         }
 
-        // 3) L'image de la session devient le FOND du canvas (l'utilisateur
+        // 3) Les réglages de la session (mêmes widgets que la node) deviennent
+        //    ceux du canvas, et la CIBLE est redemandée au pack AVEC ces
+        //    réglages : `…/node-image/size` est la source unique du calcul. Si
+        //    la session ne dit pas les réglages (relais sur un serveur plus
+        //    ancien), on GARDE sa taille : envoyer nos défauts écraserait ceux
+        //    de la node (le relais ne préremplit que sur une query VIDE). Si le
+        //    calcul échoue, la taille de la session sert de repli.
+        val resolution = DrawResolutionSettings.fromSettings(info.settings)
+        val sized = if (info.settings.isEmpty()) {
+            info.width to info.height
+        } else {
+            when (val size = api.size(target, resolution)) {
+                is ApiResult.Ok -> size.value
+                else -> info.width to info.height
+            }
+        }
+
+        // 4) L'image de la session devient le FOND du canvas (l'utilisateur
         //    dessine par-dessus). Illisible ⇒ canvas vierge, jamais une erreur.
         val background = imageBytes?.let { bytes ->
             decode(bytes)?.let { bitmap ->
@@ -143,12 +165,66 @@ class DrawCanvasViewModel(
         }
 
         return DrawCanvasEvent.SessionReady(
-            width = info.width,
-            height = info.height,
+            width = sized.first,
+            height = sized.second,
             resizeMode = info.resizeMode,
-            settings = info.settings,
+            resolution = resolution,
             background = background,
         )
+    }
+
+    // ── résolution de la node (Resolution Preset v2) ────────────────────────
+
+    fun setModel(modelType: String) = applyResolution(DrawCanvasEvent.SetModel(modelType))
+
+    fun setHd(useHd: Boolean) = applyResolution(DrawCanvasEvent.SetHd(useHd))
+
+    fun setMegapixels(megapixels: Float) = applyResolution(DrawCanvasEvent.SetMegapixels(megapixels))
+
+    fun setMultipleOf(multipleOf: Int) = applyResolution(DrawCanvasEvent.SetMultipleOf(multipleOf))
+
+    fun setAspectRatio(aspectRatio: String) = applyResolution(DrawCanvasEvent.SetAspectRatio(aspectRatio))
+
+    /**
+     * Orientation Portrait ↔ Paysage : le canvas pivote immédiatement (comme
+     * sur la node) puis la cible exacte est redemandée au pack.
+     */
+    fun setOrientation(orientation: DrawOrientation) =
+        applyResolution(DrawCanvasEvent.SetOrientation(orientation))
+
+    /**
+     * Applique UN réglage de résolution : l'état est mis à jour tout de suite
+     * (l'interface réagit sans attendre le réseau) et la cible est recalculée
+     * par le PACK (`…/node-image/size`) — la requête précédente est annulée :
+     * seule la dernière demande fait foi. Un réglage inchangé (ou normalisé à
+     * la même valeur) ne déclenche aucune requête.
+     */
+    private fun applyResolution(event: DrawCanvasEvent) {
+        val before = _state.value
+        val after = reduceCanvas(before, event)
+        if (after == before) return
+        _state.value = after
+        requestSize()
+    }
+
+    /** Demande la cible au pack pour les réglages courants (dernière demande gagne). */
+    private fun requestSize() {
+        val target = targets ?: return
+        val resolution = _state.value.resolution
+        dispatch(DrawCanvasEvent.SizeRequested)
+        sizeJob?.cancel()
+        sizeJob = viewModelScope.launch {
+            val result = withContext(io) { api.size(target, resolution) }
+            dispatch(
+                when (result) {
+                    is ApiResult.Ok -> DrawCanvasEvent.TargetResolved(result.value.first, result.value.second)
+                    is ApiResult.HttpError -> DrawCanvasEvent.TargetFailed(
+                        "Résolution indisponible (HTTP ${result.code})."
+                    )
+                    is ApiResult.Failure -> DrawCanvasEvent.TargetFailed(result.message)
+                }
+            )
+        }
     }
 
     // ── gestes / outils ────────────────────────────────────────────────────
@@ -260,11 +336,6 @@ class DrawCanvasViewModel(
 
     fun setResizeMode(mode: DrawResizeMode) = dispatch(DrawCanvasEvent.SetResizeMode(mode))
 
-    fun setCanvasSize(width: Int, height: Int) = dispatch(DrawCanvasEvent.SetCanvasSize(width, height))
-
-    /** Orientation : pivote le canvas (largeur ↔ hauteur). */
-    fun swapOrientation() = dispatch(DrawCanvasEvent.SwapOrientation)
-
     fun togglePanel(panel: DrawPanel) = dispatch(DrawCanvasEvent.TogglePanel(panel))
 
     fun clearNotice() = dispatch(DrawCanvasEvent.ClearNotice)
@@ -319,7 +390,10 @@ class DrawCanvasViewModel(
 
         // Mode INCONNU (`null`) : aucun `resize_mode` n'est envoyé, le pack
         // garde celui de sa node (l'écraser réécrirait le widget de la node).
-        val fields = DrawTransport.multipartFields(current.resizeMode, current.settings)
+        // Les SIX réglages de résolution, eux, partent TOUJOURS : c'est ce qui
+        // synchronise la node (modèle, HD, budget, multiple, ratio,
+        // orientation) au moment du « done » du dessin.
+        val fields = DrawTransport.multipartFields(current.resizeMode, current.resolution.toSettings())
         dispatch(DrawCanvasEvent.SendStarted)
         sendJob?.cancel()
         sendJob = viewModelScope.launch {

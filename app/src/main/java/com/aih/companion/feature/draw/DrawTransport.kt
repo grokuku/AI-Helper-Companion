@@ -4,6 +4,7 @@ import com.aih.companion.core.net.Json
 import org.json.JSONObject
 import java.net.URI
 import java.net.URISyntaxException
+import java.net.URLEncoder
 
 /**
  * Adresses réseau d'une session de dessin ouverte (contrat du pack : il n'y a
@@ -70,7 +71,13 @@ data class DrawSessionInfo(
     val state: String? = null,
 )
 
-/** Champs texte du multipart que le pack comprend (`node_image.RESOLUTION_WIDGETS` + `aspect_ratio`). */
+/**
+ * Champs texte du multipart que le pack comprend (`node_image.RESOLUTION_WIDGETS` + `aspect_ratio`).
+ *
+ * Même liste blanche que la query de `/aih/node-image/size` côté pack
+ * (`aih/node_image.py` : `parse_resolution_params`) et côté relais
+ * (`routes/comfy.py::SIZE_PARAMS`).
+ */
 val DRAW_RESOLUTION_FIELDS: List<String> =
     listOf("model_type", "use_hd", "megapixels", "multiple_of", "aspect_ratio", "orientation")
 
@@ -94,6 +101,9 @@ object DrawTransport {
 
     /** Nom du fichier joint (le pack impose de toute façon le nom de la session). */
     const val FILE_NAME = "drawing.png"
+
+    /** Encodage des valeurs de la query de résolution. */
+    private const val CHARSET = "UTF-8"
 
     /**
      * Cibles réseau d'une URL de dessin validée (QR scanné ou lien collé).
@@ -137,6 +147,32 @@ object DrawTransport {
             )
         }
     }
+
+    /**
+     * Query des SIX réglages de résolution, dans l'ordre du pack (`model_type`,
+     * `use_hd`, `megapixels`, `multiple_of`, `aspect_ratio`, `orientation`),
+     * valeurs encodées pour l'URL (`3:4` → `3%3A4`).
+     *
+     * C'est la SOURCE UNIQUE de la cible : l'app n'a aucune formule, elle envoie
+     * ces réglages à `/node-image/size` (pack direct ou relais AI-Helper, qui
+     * préremplit depuis la session quand la query est vide).
+     */
+    fun sizeQuery(resolution: DrawResolutionSettings): String {
+        val settings = resolution.toSettings()
+        return DRAW_RESOLUTION_FIELDS.joinToString("&") { name ->
+            val value = settings[name].orEmpty()
+            "$name=${URLEncoder.encode(value, CHARSET)}"
+        }
+    }
+
+    /**
+     * URL complète de la cible : `{sizeUrl}?{six réglages}`.
+     *
+     * Le jeton reste dans le CHEMIN (`…/draw/<jeton>/node-image/size` en
+     * relais) : la query ne porte que les réglages.
+     */
+    fun sizeUrl(sizeUrl: String, resolution: DrawResolutionSettings): String =
+        "$sizeUrl?${sizeQuery(resolution)}"
 
     /**
      * Lit la réponse de `GET {base}/aih/node-image/size` (`{"width":…, "height":…}`).

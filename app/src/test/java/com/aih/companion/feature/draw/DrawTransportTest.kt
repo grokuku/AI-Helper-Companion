@@ -159,6 +159,74 @@ class DrawTransportTest {
         assertEquals(DrawResizeMode.CROP, DrawResizeMode.fromWireOrNull("CROP"))
     }
 
+    // ── cible : query des six réglages de la node ──────────────────────────
+
+    @Test
+    fun la_query_de_resolution_porte_les_six_reglages_dans_l_ordre_du_pack() {
+        val resolution = DrawResolutionSettings(
+            modelType = "Megapixels",
+            useHd = false,
+            megapixels = 2.5f,
+            multipleOf = 16,
+            aspectRatio = "3:4",
+            orientation = DrawOrientation.PORTRAIT,
+        )
+        assertEquals(
+            "model_type=Megapixels&use_hd=false&megapixels=2.5&multiple_of=16" +
+                "&aspect_ratio=3%3A4&orientation=false",
+            DrawTransport.sizeQuery(resolution),
+        )
+        // Même jeu de clés que la liste blanche du pack (node_image.SIZE_PARAMS).
+        assertEquals(
+            DRAW_RESOLUTION_FIELDS,
+            DrawTransport.sizeQuery(resolution).split("&").map { it.substringBefore('=') },
+        )
+    }
+
+    @Test
+    fun la_query_encode_les_valeurs_a_espaces_et_a_deux_points() {
+        val query = DrawTransport.sizeQuery(
+            DrawResolutionSettings(
+                modelType = "Krea2 Turbo",
+                useHd = true,
+                megapixels = 0.25f,
+                multipleOf = 64,
+                aspectRatio = "9:16",
+                orientation = DrawOrientation.LANDSCAPE,
+            )
+        )
+        assertTrue(query.contains("model_type=Krea2+Turbo"))
+        assertTrue(query.contains("use_hd=true"))
+        assertTrue(query.contains("megapixels=0.25"))
+        assertTrue(query.contains("aspect_ratio=9%3A16"))
+        assertTrue(query.contains("orientation=true"))
+    }
+
+    @Test
+    fun l_url_de_cible_ajoute_la_query_aux_deux_routes_sans_toucher_au_jeton() {
+        val resolution = DrawResolutionSettings()
+        val relais = DrawTransport.targets(relay)!!
+        val pack = DrawTransport.targets(direct)!!
+
+        val relaisUrl = DrawTransport.sizeUrl(relais.sizeUrl, resolution)
+        assertTrue(
+            relaisUrl,
+            relaisUrl.startsWith("http://192.168.1.100:5000/api/comfy/draw/tok123/node-image/size?"),
+        )
+        assertEquals(
+            "le jeton reste dans le CHEMIN",
+            1,
+            relaisUrl.split("/tok123/").size - 1,
+        )
+
+        val packUrl = DrawTransport.sizeUrl(pack.sizeUrl, resolution)
+        assertTrue(
+            packUrl,
+            packUrl.startsWith("http://192.168.1.20:8188/aih/node-image/size?"),
+        )
+        assertTrue(packUrl.endsWith("&aspect_ratio=3%3A4&orientation=false"))
+    }
+
     // ── multipart ──────────────────────────────────────────────────────────
 
     @Test

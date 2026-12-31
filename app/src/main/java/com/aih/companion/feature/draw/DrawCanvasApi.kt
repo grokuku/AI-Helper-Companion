@@ -80,6 +80,31 @@ class DrawCanvasApi(
     }
 
     /**
+     * Résolution CIBLE pour des réglages donnés (`GET …/node-image/size?…`).
+     *
+     * C'est la SOURCE UNIQUE du calcul (la formule et les tables vivent dans la
+     * Resolution Preset v2 du pack, jamais dans l'app) : on envoie les SIX
+     * réglages de la node et on lit `{width, height}`.
+     *
+     *  - DIRECT → `GET {base}/aih/node-image/size?model_type=…&…` (pack, sans Bearer) ;
+     *  - RELAIS → `GET {base}/api/comfy/draw/<jeton>/node-image/size?…` — route
+     *    PUBLIQUE par jeton (comme l'image et l'envoi) : le relais relaie la
+     *    query au pack de l'utilisateur propriétaire du jeton.
+     *
+     * Les six réglages sont TOUJOURS envoyés : sans eux, le relais retomberait
+     * sur ceux de la session — c'est-à-dire sur d'ANCIENS choix au moment où
+     * l'utilisateur vient d'en changer.
+     */
+    fun size(targets: DrawTargets, resolution: DrawResolutionSettings): ApiResult<Pair<Int, Int>> {
+        val url = DrawTransport.sizeUrl(targets.sizeUrl, resolution)
+        return call(client, url, ::buildGet) { raw ->
+            DrawTransport.parseSize(raw)
+                ?.let { (width, height) -> ApiResult.Ok(width to height) }
+                ?: ApiResult.Failure("Résolution cible illisible")
+        }
+    }
+
+    /**
      * Lit la session : cible + réglages de la node visée.
      *
      *  - DIRECT → `GET {base}/aih/draw-session/<jeton>` sur le pack (sans Bearer) ;

@@ -1,6 +1,7 @@
 package com.aih.companion.core.prefs
 
 import com.aih.companion.core.net.Http
+import com.aih.companion.ui.AihTheme
 
 /**
  * Mode de transport — SEUL sélecteur effectif du chemin réseau (API et dessin).
@@ -197,6 +198,17 @@ class AppPrefs(private val store: KeyValueStore) {
         store.putString(KEY_DRAW_TRANSPARENT, if (transparent) "1" else "0")
     }
 
+    /**
+     * Thème d'habillage de l'app (voir [AihTheme]). Rien d'enregistré, ou
+     * identifiant inconnu (thème retiré d'une version antérieure) → le défaut,
+     * [AihTheme.DEFAULT] (Minuit sombre) : on ne laisse jamais l'app sans thème.
+     */
+    fun getTheme(): AihTheme = AihTheme.fromId(store.getString(KEY_THEME))
+
+    fun setTheme(theme: AihTheme) {
+        store.putString(KEY_THEME, theme.id)
+    }
+
     fun clear() {
         store.remove(KEY_BASE_URL)
         store.remove(KEY_API_KEY)
@@ -210,6 +222,7 @@ class AppPrefs(private val store: KeyValueStore) {
         store.remove(KEY_DIRECT_KO_UNTIL)
         store.remove(KEY_DRAW_PAPER)
         store.remove(KEY_DRAW_TRANSPARENT)
+        store.remove(KEY_THEME)
     }
 
     companion object {
@@ -222,6 +235,9 @@ class AppPrefs(private val store: KeyValueStore) {
         const val KEY_PRESET_ID = "preset_id"
         const val KEY_LAST_TAB = "last_tab"
         const val KEY_LAST_DRAW_URL = "last_draw_url"
+
+        /** Thème d'habillage : l'[AihTheme.id] choisi dans les Réglages. */
+        const val KEY_THEME = "app_theme"
 
         /** Fond du canvas de dessin (couleur ARGB en `#AARRGGBB`) et transparence. */
         const val KEY_DRAW_PAPER = "draw_paper_color"

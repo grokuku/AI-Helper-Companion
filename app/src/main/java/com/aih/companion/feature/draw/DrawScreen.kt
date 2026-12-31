@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.aih.companion.ui.LocalAihTheme
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.delay
@@ -149,9 +151,10 @@ fun DrawScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(8.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 3.dp,
+                    color = LocalAihTheme.current.zones.card,
+                    tonalElevation = 0.dp,
                     shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, LocalAihTheme.current.zones.divider),
                 ) {
                     Text(
                         text = notice,
@@ -181,7 +184,7 @@ fun DrawScreen(
 /** Voile affiché pendant la résolution (sonde du pack local). */
 @Composable
 private fun DrawResolvingVeil(modifier: Modifier = Modifier) {
-    Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(modifier = modifier.fillMaxSize(), color = LocalAihTheme.current.zones.content) {
         Column(
             modifier = Modifier.fillMaxSize().padding(24.dp),
             verticalArrangement = Arrangement.Center,

@@ -1,5 +1,6 @@
 package com.aih.companion.core.prefs
 
+import com.aih.companion.ui.AihTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -235,5 +236,33 @@ class AppPrefsTest {
         assertEquals("", cleared.baseUrl)
         assertEquals("", cleared.apiKey)
         assertEquals(AppPrefs.DEFAULT_TAB, cleared.lastTab)
+    }
+
+    @Test
+    fun le_theme_choisi_est_enregistre_et_relu() {
+        val store = InMemoryKeyValueStore()
+        val prefs = appPrefs(store)
+
+        // Défaut raisonnable quand rien n'a jamais été choisi : Minuit sombre.
+        assertEquals(AihTheme.MINUIT_DARK, prefs.getTheme())
+
+        prefs.setTheme(AihTheme.ARDOISE_LIGHT)
+        assertEquals("identifiant stocké", "ardoise_light", store.getString(AppPrefs.KEY_THEME))
+        assertEquals(AihTheme.ARDOISE_LIGHT, prefs.getTheme())
+        assertEquals("relu par une nouvelle instance", AihTheme.ARDOISE_LIGHT, appPrefs(store).getTheme())
+
+        // clear() oublie aussi le thème (retour au défaut).
+        prefs.clear()
+        assertNull(store.getString(AppPrefs.KEY_THEME))
+        assertEquals(AihTheme.DEFAULT, prefs.getTheme())
+    }
+
+    @Test
+    fun un_theme_enregistre_inconnu_retombe_sur_le_defaut() {
+        // Thème retiré d'une version antérieure, valeur abîmée, chaîne vide…
+        for (raw in listOf("", "  ", "solarized", "minuit", "MINUIT_DARK", "ardoise-nuit")) {
+            val prefs = appPrefs(InMemoryKeyValueStore(mapOf(AppPrefs.KEY_THEME to raw)))
+            assertEquals("valeur refusée : '$raw'", AihTheme.DEFAULT, prefs.getTheme())
+        }
     }
 }

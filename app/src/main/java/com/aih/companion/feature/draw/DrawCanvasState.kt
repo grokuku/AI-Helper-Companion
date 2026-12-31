@@ -56,7 +56,8 @@ enum class DrawResizeMode(val wire: String, val label: String) {
  *  - [TOOL] main / crayon / gomme ;
  *  - [BRUSH] épaisseur du trait ;
  *  - [COLOR] fenêtre couleur : couleur du TRAIT + couleur de FOND + transparence ;
- *  - [SIZE] résolution du canvas + orientation.
+ *  - [SIZE] « Résolution » : les six réglages de la node (modèle, HD, budget
+ *    Mpx, multiple, ratio, orientation) + le mode de conversion.
  *
  * Ils s'affichent PAR-DESSUS le canvas et se referment dès que le choix est fait.
  */
@@ -136,7 +137,7 @@ const val DRAW_BACKGROUND_ID = "session"
  */
 data class DrawCanvasState(
     // ── cible (lue dans le pack) ───────────────────────────────────────────
-    /** Cible de la node ComfyUI (px) : référence des proportions proposées. */
+    /** Cible de la node ComfyUI (px), rendue par `…/node-image/size`. */
     val targetWidth: Int = 0,
     val targetHeight: Int = 0,
     /** Taille du canvas de dessin (px) : c'est la taille du PNG envoyé. */
@@ -148,8 +149,17 @@ data class DrawCanvasState(
      * pack garde celui de sa node.
      */
     val resizeMode: DrawResizeMode? = null,
-    /** Réglages de résolution de la node, relayés tels quels à l'envoi. */
-    val settings: Map<String, String> = emptyMap(),
+    /**
+     * Les SIX réglages de résolution de la node (mêmes widgets que la
+     * Resolution Preset v2). Ils partent dans la query de `…/node-image/size`
+     * à chaque changement ET dans le multipart de l'envoi : la node se
+     * resynchronise ainsi au « done » du dessin.
+     */
+    val resolution: DrawResolutionSettings = DrawResolutionSettings(),
+    /** Vrai pendant le calcul de la cible (appel `…/node-image/size`). */
+    val sizeLoading: Boolean = false,
+    /** Message d'échec du dernier calcul de cible (`null` = aucun). */
+    val sizeError: String? = null,
     // ── contenu ───────────────────────────────────────────────────────────
     val strokes: List<DrawStroke> = emptyList(),
     /** Pile « annuler » : les listes de coups successives. */
@@ -195,6 +205,18 @@ data class DrawCanvasState(
 ) {
     /** Vrai quand la taille du canvas est connue (canvas affichable). */
     val hasSize: Boolean get() = width > 0 && height > 0
+
+    /** Texte de la cible rendue par le pack (« Cible : 896 × 1152 »). */
+    val targetLabel: String
+        get() = when {
+            sizeLoading -> "Cible : calcul…"
+            targetWidth > 0 && targetHeight > 0 -> "Cible : $targetWidth × $targetHeight"
+            else -> "Cible : inconnue"
+        }
+
+    /** Texte de la taille réelle du canvas (« Canvas : 896 × 1152 »). */
+    val canvasLabel: String
+        get() = if (hasSize) "Canvas : $width × $height" else "Canvas : inconnu"
 
     /**
      * Mode d'entrée DÉRIVÉ de l'outil : la main (déplacement/zoom) ou le tracé
@@ -248,6 +270,36 @@ object DrawCanvas {
         val side = minOf(width, height)
         if (side <= 0) return MIN_CHECKER_CELL
         return (side / CHECKER_CELLS_PER_SIDE).coerceAtLeast(MIN_CHECKER_CELL)
+    }
+
+    /**
+     * Taille du canvas de dessin pour une CIBLE (px) : la cible elle-même, sauf
+     * dépassement du budget mémoire [MAX_PIXELS] — le canvas est alors réduit
+     * proportionnellement (le pack reconvertit le PNG à la cible à l'envoi).
+     * Côtés pairs (les codecs d'image préfèrent) et bornés
+     * [MIN_SIDE]..[MAX_SIDE]. `0 to 0` si la cible est inconnue.
+     */
+    fun canvasSizeFor(targetWidth: Int, targetHeight: Int): Pair<Int, Int> {
+        if (targetWidth <= 0 || targetHeight <= 0) return 0 to 0
+        var width = clampCanvasSide(even(targetWidth.toDouble()))
+        var height = clampCanvasSide(even(targetHeight.toDouble()))
+        val pixels = width.toLong() * height.toLong()
+        if (pixels > MAX_PIXELS) {
+            val factor = kotlin.math.sqrt(MAX_PIXELS.toDouble() / pixels.toDouble())
+            width = clampCanvasSide(even(targetWidth * factor))
+            height = clampCanvasSide(even(targetHeight * factor))
+        }
+        // Ceinture et bretelles : l'arrondi au pair a pu repasser le budget.
+        while (width.toLong() * height.toLong() > MAX_PIXELS &&
+            (width > MIN_SIDE || height > MIN_SIDE)
+        ) {
+            if (width >= height) {
+                width = clampCanvasSide(width - 2)
+            } else {
+                height = clampCanvasSide(height - 2)
+            }
+        }
+        return width to height
     }
 
     /** Épaisseur par défaut : 0,8 % de la largeur (≈ 8 px sur 1024). */
@@ -314,7 +366,8 @@ sealed class DrawCanvasEvent {
         val height: Int,
         /** `null` = mode inconnu (il ne sera pas envoyé : le pack garde le sien). */
         val resizeMode: DrawResizeMode? = null,
-        val settings: Map<String, String> = emptyMap(),
+        /** Réglages de résolution de la node (relus dans la session). */
+        val resolution: DrawResolutionSettings = DrawResolutionSettings(),
         val background: String? = null,
     ) : DrawCanvasEvent()
 
@@ -342,10 +395,39 @@ sealed class DrawCanvasEvent {
     object ResetView : DrawCanvasEvent()
 
     data class SetResizeMode(val mode: DrawResizeMode) : DrawCanvasEvent()
-    data class SetCanvasSize(val width: Int, val height: Int) : DrawCanvasEvent()
 
-    /** Pivote le canvas : largeur ↔ hauteur (orientation portrait / paysage). */
-    object SwapOrientation : DrawCanvasEvent()
+    // ── réglages de la node (Resolution Preset v2) ─────────────────────────
+    /** Modèle (`model_type`) : ``SDXL``, ``FLUX``, ``Megapixels``… */
+    data class SetModel(val modelType: String) : DrawCanvasEvent()
+
+    /** Version HD (`use_hd`) — sans effet hors des modèles qui en ont une. */
+    data class SetHd(val useHd: Boolean) : DrawCanvasEvent()
+
+    /** Budget en mégapixels (`megapixels`) — mode « Megapixels » seulement. */
+    data class SetMegapixels(val megapixels: Float) : DrawCanvasEvent()
+
+    /** Multiple d'arrondi (`multiple_of`) : 8, 16, 32 ou 64. */
+    data class SetMultipleOf(val multipleOf: Int) : DrawCanvasEvent()
+
+    /** Ratio (`aspect_ratio`), forme portrait : 9:16, 2:3, 3:4, 4:5, 1:1. */
+    data class SetAspectRatio(val aspectRatio: String) : DrawCanvasEvent()
+
+    /**
+     * Orientation (`orientation`) : Portrait ou Paysage — comme sur la node, le
+     * canvas PIVOTE immédiatement (largeur ↔ hauteur) puis la cible exacte
+     * arrive du pack (`…/node-image/size`).
+     */
+    data class SetOrientation(val orientation: DrawOrientation) : DrawCanvasEvent()
+
+    /** Le calcul de cible part (`…/node-image/size`). */
+    object SizeRequested : DrawCanvasEvent()
+
+    /** Cible rendue par le pack : la cible ET le canvas suivent. */
+    data class TargetResolved(val width: Int, val height: Int) : DrawCanvasEvent()
+
+    /** Le calcul de cible a échoué : le canvas garde sa taille, on le dit. */
+    data class TargetFailed(val message: String?) : DrawCanvasEvent()
+
     data class ImageImported(val id: String) : DrawCanvasEvent()
     data class TogglePanel(val panel: DrawPanel) : DrawCanvasEvent()
 
@@ -384,13 +466,16 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
     is DrawCanvasEvent.SessionReady -> {
         val width = clampCanvasSide(event.width)
         val height = clampCanvasSide(event.height)
+        val (canvasWidth, canvasHeight) = DrawCanvas.canvasSizeFor(width, height)
         state.copy(
             targetWidth = width,
             targetHeight = height,
-            width = width,
-            height = height,
+            width = canvasWidth,
+            height = canvasHeight,
             resizeMode = event.resizeMode,
-            settings = event.settings,
+            resolution = event.resolution.normalized(),
+            sizeLoading = false,
+            sizeError = null,
             background = event.background,
             loading = false,
             outcome = DrawSessionOutcome.Ready(width, height, event.background != null),
@@ -506,29 +591,66 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
 
     is DrawCanvasEvent.SetResizeMode -> state.copy(resizeMode = event.mode)
 
-    is DrawCanvasEvent.SetCanvasSize -> {
-        val width = clampCanvasSide(event.width)
-        val height = clampCanvasSide(event.height)
-        // Nouvelle résolution = nouveau canvas : la vue repart non zoomée
-        // (les traits sont normalisés, ils suivent sans être déformés) et
-        // l'overlay « résolution » se referme (le choix est fait).
+    // ── réglages de la node : chaque choix est normalisé puis relu par le pack ─
+    is DrawCanvasEvent.SetModel -> state.copy(
+        resolution = state.resolution.copy(modelType = event.modelType).normalized(),
+    )
+
+    is DrawCanvasEvent.SetHd -> state.copy(
+        resolution = state.resolution.copy(useHd = event.useHd).normalized(),
+    )
+
+    is DrawCanvasEvent.SetMegapixels -> state.copy(
+        resolution = state.resolution.copy(megapixels = event.megapixels).normalized(),
+    )
+
+    is DrawCanvasEvent.SetMultipleOf -> state.copy(
+        resolution = state.resolution.copy(multipleOf = event.multipleOf).normalized(),
+    )
+
+    is DrawCanvasEvent.SetAspectRatio -> state.copy(
+        resolution = state.resolution.copy(aspectRatio = event.aspectRatio).normalized(),
+    )
+
+    // Orientation : comme sur la node, le canvas PIVOTE tout de suite
+    // (largeur ↔ hauteur) ; la cible exacte arrive ensuite du pack.
+    is DrawCanvasEvent.SetOrientation -> if (event.orientation == state.resolution.orientation) {
+        state
+    } else {
         state.copy(
-            width = width,
-            height = height,
+            resolution = state.resolution.copy(orientation = event.orientation).normalized(),
+            width = clampCanvasSide(state.height),
+            height = clampCanvasSide(state.width),
             zoom = 1f,
             panX = 0f,
             panY = 0f,
-            panel = DrawPanel.NONE,
         )
     }
 
-    is DrawCanvasEvent.SwapOrientation -> state.copy(
-        width = clampCanvasSide(state.height),
-        height = clampCanvasSide(state.width),
-        zoom = 1f,
-        panX = 0f,
-        panY = 0f,
-        panel = DrawPanel.NONE,
+    is DrawCanvasEvent.SizeRequested -> state.copy(sizeLoading = true, sizeError = null)
+
+    // Cible rendue par le pack : elle fait loi (targetWidth/targetHeight) et le
+    // canvas la suit — borné au budget mémoire (voir [DrawCanvas.canvasSizeFor]).
+    is DrawCanvasEvent.TargetResolved -> {
+        val targetWidth = clampCanvasSide(event.width)
+        val targetHeight = clampCanvasSide(event.height)
+        val (canvasWidth, canvasHeight) = DrawCanvas.canvasSizeFor(targetWidth, targetHeight)
+        state.copy(
+            targetWidth = targetWidth,
+            targetHeight = targetHeight,
+            width = canvasWidth,
+            height = canvasHeight,
+            sizeLoading = false,
+            sizeError = null,
+            zoom = 1f,
+            panX = 0f,
+            panY = 0f,
+        )
+    }
+
+    is DrawCanvasEvent.TargetFailed -> state.copy(
+        sizeLoading = false,
+        sizeError = event.message ?: "Résolution cible indisponible.",
     )
 
     is DrawCanvasEvent.ImageImported -> {
@@ -562,30 +684,6 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
     )
 
     is DrawCanvasEvent.ClearNotice -> state.copy(notice = null, message = null)
-}
-
-/** Proposition de taille de canvas, dérivée de la cible du pack (en pourcentage). */
-data class DrawCanvasSizeOption(val percent: Int, val width: Int, val height: Int) {
-    val label: String get() = "$percent %"
-}
-
-/** Pourcentages proposés dans le panneau « Résolution ». */
-val DRAW_SIZE_PERCENTS: List<Int> = listOf(50, 75, 100, 125, 150, 200)
-
-/**
- * Tailles de canvas proposées pour une cible donnée : chaque côté est borné
- * ([DrawCanvas.MIN_SIDE]..[DrawCanvas.MAX_SIDE]) et arrondi au pair le plus
- * proche (les codecs d'image préfèrent les dimensions paires).
- */
-fun canvasSizeOptions(targetWidth: Int, targetHeight: Int): List<DrawCanvasSizeOption> {
-    if (targetWidth <= 0 || targetHeight <= 0) return emptyList()
-    return DRAW_SIZE_PERCENTS.map { percent ->
-        DrawCanvasSizeOption(
-            percent = percent,
-            width = clampCanvasSide(even(targetWidth.toLong() * percent / 100.0)),
-            height = clampCanvasSide(even(targetHeight.toLong() * percent / 100.0)),
-        )
-    }.filter { it.width.toLong() * it.height <= DrawCanvas.MAX_PIXELS }
 }
 
 private fun even(value: Double): Int {

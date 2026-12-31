@@ -205,6 +205,67 @@ class DrawCanvasApiTest {
         assertEquals("aucun repli en direct", 1, server.requestCount)
     }
 
+    // ── cible : `GET …/node-image/size` avec les six réglages ──────────────
+
+    @Test
+    fun en_direct_la_cible_est_demandee_avec_les_six_reglages() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"width":896,"height":1152}"""))
+        val targets = DrawTransport.targets(url("/aih/draw/tok123?l=fr"))!!
+        val size = okValue(
+            api.size(
+                targets,
+                DrawResolutionSettings(
+                    modelType = "Megapixels",
+                    megapixels = 4f,
+                    multipleOf = 32,
+                    aspectRatio = "9:16",
+                    orientation = DrawOrientation.LANDSCAPE,
+                ),
+            )
+        )
+        assertEquals(896 to 1152, size)
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals(
+            "/aih/node-image/size?model_type=Megapixels&use_hd=false&megapixels=4" +
+                "&multiple_of=32&aspect_ratio=9%3A16&orientation=true",
+            request.path,
+        )
+        assertEquals("aucun Bearer vers le pack", null, request.getHeader("Authorization"))
+    }
+
+    @Test
+    fun derriere_le_relais_la_cible_suit_la_sous_route_du_jeton_sans_bearer() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"width":1152,"height":896}"""))
+        val targets = DrawTransport.targets(url("/api/comfy/draw/tok123?l=fr"))!!
+        val size = okValue(api.size(targets, DrawResolutionSettings(aspectRatio = "1:1")))
+        assertEquals(1152, size.first)
+        assertEquals(896, size.second)
+        val request = server.takeRequest()
+        assertEquals(
+            "/api/comfy/draw/tok123/node-image/size?model_type=SDXL&use_hd=false&megapixels=2.5" +
+                "&multiple_of=16&aspect_ratio=1%3A1&orientation=false",
+            request.path,
+        )
+        assertEquals(
+            "route publique par jeton : pas de Bearer",
+            null,
+            request.getHeader("Authorization"),
+        )
+    }
+
+    @Test
+    fun une_cible_illisible_ou_en_echec_est_signalee() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("pas du json"))
+        val targets = DrawTransport.targets(url("/aih/draw/tok123"))!!
+        assertTrue(api.size(targets, DrawResolutionSettings()) is ApiResult.Failure)
+
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"megapixels invalide"}"""))
+        val refused = api.size(targets, DrawResolutionSettings())
+        assertTrue(refused is ApiResult.HttpError)
+        assertEquals(400, (refused as ApiResult.HttpError).code)
+    }
+
     // ── envoi multipart ────────────────────────────────────────────────────
 
     @Test

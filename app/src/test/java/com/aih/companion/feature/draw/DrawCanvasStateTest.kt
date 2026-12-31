@@ -14,9 +14,10 @@ class DrawCanvasStateTest {
         width: Int = 1000,
         height: Int = 800,
         background: String? = null,
+        resolution: DrawResolutionSettings = DrawResolutionSettings(),
     ): DrawCanvasState = reduceCanvas(
         DrawCanvasState(),
-        DrawCanvasEvent.SessionReady(width, height, DrawResizeMode.CROP, emptyMap(), background),
+        DrawCanvasEvent.SessionReady(width, height, DrawResizeMode.CROP, resolution, background),
     )
 
     // ── session ────────────────────────────────────────────────────────────
@@ -269,16 +270,49 @@ class DrawCanvasStateTest {
     @Test
     fun changer_de_resolution_borne_la_taille_et_recentre_la_vue() {
         val zoomed = reduceCanvas(ready(), DrawCanvasEvent.SetView(3f, -40f, -60f))
-        val resized = reduceCanvas(zoomed, DrawCanvasEvent.SetCanvasSize(4096, 1024))
-        assertEquals(4096, resized.width)
-        assertEquals(1024, resized.height)
-        assertEquals("nouvelle résolution ⇒ vue remise à zéro", 1f, resized.zoom, 0.0001f)
-        assertEquals(0f, resized.panX, 0.0001f)
-        assertEquals("la cible du pack ne bouge pas", 1000, resized.targetWidth)
+        val resolved = reduceCanvas(zoomed, DrawCanvasEvent.TargetResolved(1024, 1024))
+        assertEquals(1024, resolved.width)
+        assertEquals(1024, resolved.height)
+        assertEquals("la cible du pack suit", 1024, resolved.targetWidth)
+        assertEquals(1024, resolved.targetHeight)
+        assertEquals("nouvelle résolution ⇒ vue remise à zéro", 1f, resolved.zoom, 0.0001f)
+        assertEquals(0f, resolved.panX, 0.0001f)
+        assertEquals(0f, resolved.panY, 0.0001f)
+        assertFalse("le calcul est terminé", resolved.sizeLoading)
+        assertNull(resolved.sizeError)
+    }
 
-        val tooSmall = reduceCanvas(ready(), DrawCanvasEvent.SetCanvasSize(1, 99999))
-        assertEquals(DrawCanvas.MIN_SIDE, tooSmall.width)
-        assertEquals(DrawCanvas.MAX_SIDE, tooSmall.height)
+    @Test
+    fun une_cible_demesuree_est_reduite_au_budget_memoire_du_canvas() {
+        // 8192 × 8192 (64 Mpx, mode Megapixels) dépasse le budget d'un canvas :
+        // le CANVAS est réduit proportionnellement, la CIBLE reste celle du pack
+        // (le pack reconvertit le PNG à l'envoi).
+        val state = reduceCanvas(ready(), DrawCanvasEvent.TargetResolved(8192, 8192))
+        assertEquals("la cible du pack est conservée telle quelle", 8192, state.targetWidth)
+        assertTrue(
+            "le canvas tient dans le budget mémoire",
+            state.width.toLong() * state.height <= DrawCanvas.MAX_PIXELS,
+        )
+        assertEquals("le canvas reste carré", state.width, state.height)
+        assertEquals("côté pair", 0, state.width % 2)
+        assertEquals(4000, state.width)
+    }
+
+    @Test
+    fun la_taille_du_canvas_suit_la_cible_avec_des_cotes_pairs_bornes() {
+        assertEquals(896 to 1152, DrawCanvas.canvasSizeFor(896, 1152))
+        assertEquals(1024 to 1024, DrawCanvas.canvasSizeFor(1024, 1024))
+        // Cible inconnue : aucun canvas.
+        assertEquals(0 to 0, DrawCanvas.canvasSizeFor(0, 0))
+        assertEquals(0 to 0, DrawCanvas.canvasSizeFor(-5, 100))
+        // Côté impair : arrondi au pair le plus proche (les codecs préfèrent).
+        assertEquals(896 to 1152, DrawCanvas.canvasSizeFor(895, 1151))
+        // Cible démesurée : jamais au-delà du budget ni des bornes du pack.
+        val huge = DrawCanvas.canvasSizeFor(16384, 16384)
+        assertTrue(huge.first.toLong() * huge.second <= DrawCanvas.MAX_PIXELS)
+        assertTrue(huge.first in DrawCanvas.MIN_SIDE..DrawCanvas.MAX_SIDE)
+        assertEquals(0, huge.first % 2)
+        assertEquals(0, huge.second % 2)
     }
 
     @Test
@@ -312,10 +346,13 @@ class DrawCanvasStateTest {
         assertEquals(DrawPanel.NONE, hand.panel)
         assertEquals("la main est le mode Déplacer", DrawInputMode.PAN, hand.inputMode)
 
-        // Overlay « résolution » : choisir une taille ou pivoter le referme.
+        // Overlay « résolution » : il reste OUVERT pendant les réglages (on veut
+        // voir la cible se recalculer), et se referme par un appui à côté.
         val size = reduceCanvas(ready(), DrawCanvasEvent.TogglePanel(DrawPanel.SIZE))
-        assertEquals(DrawPanel.NONE, reduceCanvas(size, DrawCanvasEvent.SetCanvasSize(500, 400)).panel)
-        assertEquals(DrawPanel.NONE, reduceCanvas(size, DrawCanvasEvent.SwapOrientation).panel)
+        assertEquals(DrawPanel.SIZE, reduceCanvas(size, DrawCanvasEvent.SetModel("FLUX")).panel)
+        assertEquals(DrawPanel.SIZE, reduceCanvas(size, DrawCanvasEvent.SetAspectRatio("1:1")).panel)
+        assertEquals(DrawPanel.SIZE, reduceCanvas(size, DrawCanvasEvent.SetOrientation(DrawOrientation.LANDSCAPE)).panel)
+        assertEquals(DrawPanel.NONE, reduceCanvas(size, DrawCanvasEvent.TogglePanel(DrawPanel.SIZE)).panel)
 
         // La fenêtre « couleur » reste ouverte le temps de régler trait ET fond.
         val color = reduceCanvas(ready(), DrawCanvasEvent.TogglePanel(DrawPanel.COLOR))
@@ -359,12 +396,19 @@ class DrawCanvasStateTest {
     @Test
     fun l_orientation_pivote_le_canvas_et_recentre_la_vue() {
         val zoomed = reduceCanvas(ready(width = 1000, height = 800), DrawCanvasEvent.SetView(3f, -40f, -60f))
-        val swapped = reduceCanvas(zoomed, DrawCanvasEvent.SwapOrientation)
-        assertEquals(800, swapped.width)
+        val swapped = reduceCanvas(zoomed, DrawCanvasEvent.SetOrientation(DrawOrientation.LANDSCAPE))
+        assertEquals("le canvas pivote", 800, swapped.width)
         assertEquals(1000, swapped.height)
         assertEquals("orientation ⇒ vue remise à zéro", 1f, swapped.zoom, 0.0001f)
         assertEquals(0f, swapped.panX, 0.0001f)
-        assertEquals("la cible du pack ne bouge pas", 1000, swapped.targetWidth)
+        assertEquals(DrawOrientation.LANDSCAPE, swapped.resolution.orientation)
+        assertTrue("le widget orientation de la node passe à true", swapped.resolution.toSettings()["orientation"] == "true")
+        // La cible exacte arrive ensuite du pack (…/node-image/size).
+        val resolved = reduceCanvas(swapped, DrawCanvasEvent.TargetResolved(1152, 896))
+        assertEquals(1152, resolved.width)
+        assertEquals(896, resolved.height)
+        // Rechoisir la même orientation ne change rien.
+        assertEquals(swapped, reduceCanvas(swapped, DrawCanvasEvent.SetOrientation(DrawOrientation.LANDSCAPE)))
     }
 
     @Test
@@ -420,30 +464,144 @@ class DrawCanvasStateTest {
         assertNotNull(state.message)
     }
 
-    // ── tailles proposées ───────────────────────────────────────────────────
+    // ── réglages de résolution (Resolution Preset v2 de la node) ───────────
 
     @Test
-    fun les_tailles_proposees_sont_paires_bornees_et_dans_le_budget_memoire() {
-        val options = canvasSizeOptions(1000, 800)
-        assertEquals(DRAW_SIZE_PERCENTS.size, options.size)
-        assertEquals(DrawCanvasSizeOption(50, 500, 400), options.first())
-        val full = options.first { it.percent == 100 }
-        assertEquals(1000, full.width)
-        assertEquals(800, full.height)
-        for (option in options) {
-            assertEquals("côté pair", 0, option.width % 2)
-            assertEquals("côté pair", 0, option.height % 2)
-            assertTrue(option.width >= DrawCanvas.MIN_SIDE)
-            assertTrue(option.width.toLong() * option.height <= DrawCanvas.MAX_PIXELS)
-        }
+    fun les_six_reglages_de_la_node_sont_dans_l_etat_avec_les_defauts_du_pack() {
+        val resolution = DrawCanvasState().resolution
+        assertEquals("SDXL", resolution.modelType)
+        assertFalse(resolution.useHd)
+        assertEquals(2.5f, resolution.megapixels, 0.0001f)
+        assertEquals(16, resolution.multipleOf)
+        assertEquals("3:4", resolution.aspectRatio)
+        assertEquals(DrawOrientation.PORTRAIT, resolution.orientation)
+        assertFalse("hors mode Megapixels", resolution.isMegapixels)
+
+        // Listes EXACTES de la node (aih/node_image.py + holaf_resolution_preset_v2.py).
+        assertEquals(
+            listOf("SD1.5", "SDXL", "FLUX", "Z-Image", "Ideogram4", "Krea2 Turbo", "Nucleus-Image", "Qwen", "Megapixels"),
+            DrawResolutionOptions.MODELS,
+        )
+        assertEquals(listOf(8, 16, 32, 64), DrawResolutionOptions.MULTIPLES)
+        assertEquals("cinq ratios, sans Random", listOf("9:16", "2:3", "3:4", "4:5", "1:1"), DrawResolutionOptions.ASPECT_RATIOS)
+        assertEquals(0.25f, DrawResolutionOptions.MIN_MEGAPIXELS, 0.0001f)
+        assertEquals(64f, DrawResolutionOptions.MAX_MEGAPIXELS, 0.0001f)
     }
 
     @Test
-    fun les_tailles_proposees_sont_vides_sans_cible_et_filtrees_par_le_budget() {
-        assertTrue(canvasSizeOptions(0, 0).isEmpty())
-        // Cible énorme : le 200 % dépasse le budget mémoire et disparaît.
-        val big = canvasSizeOptions(4096, 4096)
-        assertTrue(big.all { it.width.toLong() * it.height <= DrawCanvas.MAX_PIXELS })
-        assertTrue("le 200 % (8192²) est écarté", big.none { it.percent == 200 })
+    fun chaque_reglage_se_choisit_et_les_valeurs_hors_liste_retombent_sur_le_defaut() {
+        var state = ready()
+        state = reduceCanvas(state, DrawCanvasEvent.SetModel("FLUX"))
+        assertEquals("FLUX", state.resolution.modelType)
+        assertTrue("FLUX a une variante HD", state.resolution.hdAvailable)
+
+        state = reduceCanvas(state, DrawCanvasEvent.SetHd(true))
+        assertTrue(state.resolution.useHd)
+        assertEquals("true", state.resolution.toSettings()["use_hd"])
+
+        state = reduceCanvas(state, DrawCanvasEvent.SetModel("Megapixels"))
+        assertTrue(state.resolution.isMegapixels)
+        assertFalse("en mode Megapixels, use_hd est ignoré comme sur la node", state.resolution.hdAvailable)
+
+        state = reduceCanvas(state, DrawCanvasEvent.SetMegapixels(8f))
+        assertEquals(8f, state.resolution.megapixels, 0.0001f)
+        state = reduceCanvas(state, DrawCanvasEvent.SetMegapixels(999f))
+        assertEquals("budget borné à 64 Mpx", 64f, state.resolution.megapixels, 0.0001f)
+        state = reduceCanvas(state, DrawCanvasEvent.SetMegapixels(0.01f))
+        assertEquals("budget plancher 0,25 Mpx", 0.25f, state.resolution.megapixels, 0.0001f)
+
+        state = reduceCanvas(state, DrawCanvasEvent.SetMultipleOf(64))
+        assertEquals(64, state.resolution.multipleOf)
+        state = reduceCanvas(state, DrawCanvasEvent.SetMultipleOf(7))
+        assertEquals("multiple hors liste ⇒ défaut 16", 16, state.resolution.multipleOf)
+
+        state = reduceCanvas(state, DrawCanvasEvent.SetAspectRatio("9:16"))
+        assertEquals("9:16", state.resolution.aspectRatio)
+        state = reduceCanvas(state, DrawCanvasEvent.SetAspectRatio("Random"))
+        assertEquals("Random n'existe pas sur la node canvas ⇒ défaut", "3:4", state.resolution.aspectRatio)
+
+        state = reduceCanvas(state, DrawCanvasEvent.SetModel("PasUnModele"))
+        assertEquals("modèle inconnu ⇒ défaut SDXL", "SDXL", state.resolution.modelType)
+    }
+
+    @Test
+    fun les_reglages_se_serialisent_comme_le_pack_les_attend() {
+        val resolution = DrawResolutionSettings(
+            modelType = "Megapixels",
+            useHd = true,
+            megapixels = 16f,
+            multipleOf = 32,
+            aspectRatio = "9:16",
+            orientation = DrawOrientation.LANDSCAPE,
+        )
+        assertEquals(
+            linkedMapOf(
+                "model_type" to "Megapixels",
+                "use_hd" to "true",
+                "megapixels" to "16",
+                "multiple_of" to "32",
+                "aspect_ratio" to "9:16",
+                "orientation" to "true",
+            ),
+            resolution.toSettings(),
+        )
+        assertEquals("2.5", DrawResolutionOptions.formatMegapixels(2.5f))
+        assertEquals("0.25", DrawResolutionOptions.formatMegapixels(0.25f))
+        assertEquals("2.5", DrawResolutionOptions.megapixelsLabel(2.5f).replace(',', '.'))
+    }
+
+    @Test
+    fun les_reglages_d_une_session_sont_relus_et_les_absents_retombent_sur_les_defauts() {
+        val resolution = DrawResolutionSettings.fromSettings(
+            mapOf(
+                "model_type" to "Megapixels",
+                "use_hd" to "true",
+                "megapixels" to "1.0",
+                "multiple_of" to "64",
+                "aspect_ratio" to "1:1",
+                "orientation" to "false",
+            )
+        )
+        assertEquals("Megapixels", resolution.modelType)
+        assertTrue(resolution.useHd)
+        assertEquals(1f, resolution.megapixels, 0.0001f)
+        assertEquals(64, resolution.multipleOf)
+        assertEquals("1:1", resolution.aspectRatio)
+        assertEquals(DrawOrientation.PORTRAIT, resolution.orientation)
+
+        assertEquals(DrawResolutionSettings(), DrawResolutionSettings.fromSettings(emptyMap()))
+        assertEquals(DrawResolutionSettings(), DrawResolutionSettings.fromSettings(mapOf("model_type" to "")))
+        assertEquals(
+            DrawOrientation.LANDSCAPE,
+            DrawResolutionSettings.fromSettings(mapOf("orientation" to "1")).orientation,
+        )
+        assertEquals(
+            "une valeur illisible ne casse rien",
+            DrawResolutionOptions.DEFAULT_MEGAPIXELS,
+            DrawResolutionSettings.fromSettings(mapOf("megapixels" to "beaucoup")).megapixels,
+            0.0001f,
+        )
+    }
+
+    @Test
+    fun le_calcul_de_cible_est_annonce_puis_rendu_ou_signale() {
+        var state = reduceCanvas(ready(), DrawCanvasEvent.SizeRequested)
+        assertTrue(state.sizeLoading)
+        assertEquals("Cible : calcul…", state.targetLabel)
+        assertNull(state.sizeError)
+
+        state = reduceCanvas(state, DrawCanvasEvent.TargetResolved(1152, 896))
+        assertFalse(state.sizeLoading)
+        assertEquals("Cible : 1152 × 896", state.targetLabel)
+        assertEquals("Canvas : 1152 × 896", state.canvasLabel)
+
+        state = reduceCanvas(state, DrawCanvasEvent.TargetFailed("serveur muet"))
+        assertFalse(state.sizeLoading)
+        assertEquals("serveur muet", state.sizeError)
+        assertEquals(
+            "la cible précédente est conservée",
+            "Cible : 1152 × 896",
+            state.targetLabel,
+        )
     }
 }

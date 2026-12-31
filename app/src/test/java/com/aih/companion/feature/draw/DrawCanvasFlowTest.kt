@@ -56,6 +56,8 @@ class DrawCanvasFlowTest {
         private val sizeBody: String = """{"width":800,"height":600}""",
         /** Corps de `GET …/draw-session/<jeton>` ; `null` = route absente (404). */
         private val sessionBody: String? = null,
+        /** Corps de `…/node-image/size` selon la query (sinon [sizeBody]). */
+        private val sizeBodyFor: ((String) -> String)? = null,
     ) : Dispatcher() {
 
         val seen: MutableList<RecordedRequest> = Collections.synchronizedList(mutableListOf())
@@ -80,7 +82,8 @@ class DrawCanvasFlowTest {
                     MockResponse().setResponseCode(204)
                 }
 
-                path.contains("node-image/size") -> MockResponse().setResponseCode(200).setBody(sizeBody)
+                path.contains("node-image/size") -> MockResponse().setResponseCode(200)
+                    .setBody(sizeBodyFor?.invoke(path) ?: sizeBody)
 
                 path.contains("draw-session/") -> if (sessionBody != null) {
                     MockResponse().setResponseCode(200).setBody(sessionBody)
@@ -150,13 +153,14 @@ class DrawCanvasFlowTest {
     }
 
     @Test
-    fun en_relais_la_session_de_la_node_donne_la_cible_et_les_reglages() {
-        // Route `/api/comfy/draw-session/<jeton>` du relais : elle dit la VRAIE
-        // cible de la node (640×480) et ses réglages — pas la cible par défaut
-        // de `/node-image/size` (800×600 ici).
+    fun en_relais_la_session_de_la_node_donne_les_reglages_et_la_cible_du_pack() {
+        // Route `/api/comfy/draw-session/<jeton>` du relais : elle dit les
+        // RÉGLAGES de la node ; la CIBLE est ensuite redemandée à
+        // `…/node-image/size` AVEC ces réglages (source unique du calcul).
         val pack = FakePack(
             sessionBody = """{"width":640,"height":480,"mode":"crop","state":"connected",
                 "settings":{"model_type":"Megapixels","megapixels":1.0,"multiple_of":64}}""",
+            sizeBody = """{"width":1248,"height":1248}""",
         )
         val vm = viewModel(pack)
 
@@ -164,16 +168,121 @@ class DrawCanvasFlowTest {
         scheduler.advanceUntilIdle()
 
         val state = vm.state.value
-        assertEquals("la cible de la node, pas le défaut du serveur", 640, state.width)
-        assertEquals(480, state.height)
-        assertEquals(640, state.targetWidth)
+        assertEquals("la cible rendue par le pack pour CES réglages", 1248, state.targetWidth)
+        assertEquals(1248, state.height)
         assertEquals(DrawResizeMode.CROP, state.resizeMode)
-        assertEquals("Megapixels", state.settings["model_type"])
+        assertEquals("Megapixels", state.resolution.modelType)
+        assertEquals(1f, state.resolution.megapixels, 0.0001f)
+        assertEquals(64, state.resolution.multipleOf)
         assertEquals(
-            "aucun appel à /node-image/size quand la session répond",
-            listOf("/api/comfy/draw/tok123/image", "/api/comfy/draw-session/tok123"),
+            "la cible est demandée AVEC les réglages de la session",
+            listOf(
+                "/api/comfy/draw/tok123/image",
+                "/api/comfy/draw-session/tok123",
+                "/api/comfy/draw/tok123/node-image/size?model_type=Megapixels&use_hd=false" +
+                    "&megapixels=1&multiple_of=64&aspect_ratio=3%3A4&orientation=false",
+            ),
             pack.paths(),
         )
+    }
+
+    @Test
+    fun changer_un_reglage_redemande_la_cible_au_pack_avec_les_nouveaux_reglages() {
+        val pack = FakePack(
+            sessionBody = """{"width":896,"height":1152,"mode":"letterbox","state":"pending",
+                "settings":{"model_type":"SDXL","use_hd":false,"megapixels":2.5,
+                            "multiple_of":16,"aspect_ratio":"3:4","orientation":false}}""",
+            sizeBody = """{"width":896,"height":1152}""",
+            sizeBodyFor = { path ->
+                // Le pack rend une cible ORIENTÉE : paysage → 1152 × 896.
+                if (path.contains("orientation=true")) {
+                    """{"width":1152,"height":896}"""
+                } else {
+                    """{"width":896,"height":1152}"""
+                }
+            },
+        )
+        val vm = viewModel(pack)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+        assertEquals(896, vm.state.value.targetWidth)
+
+        vm.togglePanel(DrawPanel.SIZE)
+        vm.setModel("Megapixels")
+        scheduler.advanceUntilIdle()
+        assertEquals("Megapixels", vm.state.value.resolution.modelType)
+        assertEquals(
+            "le panneau reste ouvert pendant les réglages",
+            DrawPanel.SIZE,
+            vm.state.value.panel,
+        )
+        assertTrue(
+            "dernière requête : la cible AVEC le nouveau modèle",
+            pack.paths().last().startsWith(
+                "/api/comfy/draw/tok123/node-image/size?model_type=Megapixels"
+            ),
+        )
+
+        vm.setMegapixels(8f)
+        vm.setMultipleOf(64)
+        scheduler.advanceUntilIdle()
+        assertEquals(8f, vm.state.value.resolution.megapixels, 0.0001f)
+        assertEquals(64, vm.state.value.resolution.multipleOf)
+        assertTrue(
+            "budget ET multiple partent dans la query",
+            pack.paths().last().contains("&megapixels=8&multiple_of=64&"),
+        )
+
+        vm.setAspectRatio("1:1")
+        vm.setOrientation(DrawOrientation.LANDSCAPE)
+        scheduler.advanceUntilIdle()
+        assertTrue(
+            "ratio et orientation partent aussi",
+            pack.paths().last().contains("&aspect_ratio=1%3A1&orientation=true"),
+        )
+        assertEquals(
+            "l'orientation bascule la cible (comme sur la node)",
+            1152,
+            vm.state.value.targetWidth,
+        )
+        assertEquals("et le canvas pivote", 896, vm.state.value.height)
+        assertEquals("le canvas suit la cible", 1152, vm.state.value.width)
+    }
+
+    @Test
+    fun les_reglages_choisis_partent_avec_le_png_a_l_envoi() {
+        // Condition 4 : la node se resynchronise au « done » du dessin — les
+        // SIX réglages + le mode de conversion partent dans le multipart.
+        val pack = FakePack()
+        val vm = viewModel(pack)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+
+        vm.setModel("FLUX")
+        vm.setHd(true)
+        vm.setAspectRatio("9:16")
+        vm.setOrientation(DrawOrientation.LANDSCAPE)
+        vm.setResizeMode(DrawResizeMode.CROP)
+        scheduler.advanceUntilIdle()
+
+        vm.strokeStart(DrawPoint(0.2f, 0.2f))
+        vm.strokeEnd()
+        vm.send { byteArrayOf(1, 2, 3) }
+        scheduler.advanceUntilIdle()
+
+        val body = pack.seen.last { it.method == "POST" }.body.clone().readUtf8()
+        for ((name, value) in listOf(
+            "model_type" to "FLUX",
+            "use_hd" to "true",
+            "megapixels" to "2.5",
+            "multiple_of" to "16",
+            "aspect_ratio" to "9:16",
+            "orientation" to "true",
+            "resize_mode" to "crop",
+        )) {
+            assertTrue("champ $name=$value attendu dans le multipart", body.contains("name=\"$name\"") && body.contains(value))
+        }
+        assertEquals(DRAW_SENT_NOTICE, vm.state.value.notice)
     }
 
     @Test
@@ -320,19 +429,25 @@ class DrawCanvasFlowTest {
     }
 
     @Test
-    fun une_session_en_direct_lit_la_cible_et_les_reglages_du_pack() {
+    fun une_session_en_direct_lit_les_reglages_et_redemande_la_cible() {
         val session = """{"width":1024,"height":1024,"mode":"letterbox","state":"pending",
             "settings":{"model_type":"Megapixels","use_hd":true,"megapixels":1.0,
                         "multiple_of":64,"aspect_ratio":"1:1","orientation":false}}"""
-        // Mode DIRECT : la session du pack est exposée et fait foi.
+        // Mode DIRECT : les réglages de la session + la cible de /node-image/size.
         val pack = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse =
-                when {
-                    request.path.orEmpty().contains("draw-session/") ->
+            val paths = Collections.synchronizedList(mutableListOf<String>())
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                paths.add(path)
+                return when {
+                    path.contains("draw-session/") ->
                         MockResponse().setResponseCode(200).setBody(session)
-                    request.path.orEmpty().endsWith("/image") -> MockResponse().setResponseCode(204)
+                    path.startsWith("/aih/node-image/size?") ->
+                        MockResponse().setResponseCode(200).setBody("""{"width":1024,"height":1024}""")
+                    path.endsWith("/image") -> MockResponse().setResponseCode(204)
                     else -> MockResponse().setResponseCode(404)
                 }
+            }
         }
         val vm = viewModel(pack)
         vm.open(server.url("/aih/draw/tok7?l=fr").toString())
@@ -341,9 +456,15 @@ class DrawCanvasFlowTest {
         val state = vm.state.value
         assertEquals(1024, state.width)
         assertEquals(DrawResizeMode.LETTERBOX, state.resizeMode)
-        assertEquals("Megapixels", state.settings["model_type"])
-        assertEquals("true", state.settings["use_hd"])
+        assertEquals("Megapixels", state.resolution.modelType)
+        assertTrue("use_hd relu de la session", state.resolution.useHd)
+        assertEquals(64, state.resolution.multipleOf)
+        assertEquals("1:1", state.resolution.aspectRatio)
         assertEquals(1024, state.targetWidth)
+        assertTrue(
+            "la cible directe passe par la route NEUTRE du pack, avec les réglages",
+            pack.paths.any { it == "/aih/node-image/size?model_type=Megapixels&use_hd=true&megapixels=1&multiple_of=64&aspect_ratio=1%3A1&orientation=false" },
+        )
     }
 
     @Test

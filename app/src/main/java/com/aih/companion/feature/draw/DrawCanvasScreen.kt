@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,10 +26,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +64,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.aih.companion.ui.HolafIcons
+import com.aih.companion.ui.LocalAihTheme
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -75,8 +81,7 @@ import kotlin.math.roundToInt
  *  - le CANVAS occupe tout l'espace restant, options PAR-DESSUS l'image ;
  *  - une BARRE D'OUTILS BASSE d'une rangée d'icônes (aucun texte) : outil
  *    courant (main / crayon / gomme) · épaisseur · couleur (fenêtre : trait +
- *    fond + transparence) · résolution + orientation, puis annuler / rétablir
- *    à droite.
+ *    fond + transparence) · résolution, puis annuler / rétablir à droite.
  *
  * Le canvas est AJUSTÉ au viewport (« contain ») : il tient entièrement à
  * l'écran, en portrait comme en paysage, sans déborder. Zoomer agrandit autour
@@ -150,7 +155,11 @@ fun DrawCanvasScreen(
                 // Le canvas zoomé déborde de son cadre : on coupe (jamais par-dessus
                 // la barre d'outils ni les overlays).
                 .clipToBounds()
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                // Zone de contenu = palier le plus ÉLOIGNÉ des barres (mockup) :
+                // en sombre `surfaceContainerLowest`, en clair `surfaceContainerHighest`.
+                // Le fond PAPIER du canvas (#E6D5BC) est un réglage du dessin :
+                // il ne vient pas du thème.
+                .background(LocalAihTheme.current.zones.content),
         ) {
             if (!state.hasSize) {
                 Column(
@@ -328,10 +337,15 @@ fun DrawCanvasScreen(
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
 
-                    DrawPanel.SIZE -> DrawSizeOverlay(
+                    DrawPanel.SIZE -> DrawResolutionOverlay(
                         state = state,
-                        onSize = vm::setCanvasSize,
-                        onSwap = vm::swapOrientation,
+                        onModel = vm::setModel,
+                        onHd = vm::setHd,
+                        onMegapixels = vm::setMegapixels,
+                        onMultipleOf = vm::setMultipleOf,
+                        onRatio = vm::setAspectRatio,
+                        onOrientation = vm::setOrientation,
+                        onResizeMode = vm::setResizeMode,
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
 
@@ -358,9 +372,10 @@ fun DrawCanvasScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(8.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 3.dp,
+                    color = LocalAihTheme.current.zones.card,
+                    tonalElevation = 0.dp,
                     shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Text(
                         text = message ?: notice.orEmpty(),
@@ -400,8 +415,7 @@ private val OVERLAYS_OVER_IMAGE = setOf(DrawPanel.TOOL, DrawPanel.BRUSH, DrawPan
  *
  * Un bouton par outil, qui ouvre ses options en overlay sur l'image :
  * 1) outil courant (main / crayon / gomme) · 2) épaisseur · 3) couleur (fenêtre
- * trait + fond + transparence) · 4) résolution + orientation. À DROITE :
- * annuler puis rétablir.
+ * trait + fond + transparence) · 4) résolution. À DROITE : annuler puis rétablir.
  */
 @Composable
 private fun DrawBottomBar(
@@ -414,52 +428,61 @@ private fun DrawBottomBar(
     onRedo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(modifier = modifier.fillMaxWidth(), tonalElevation = 2.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BarIcon(
-                icon = toolIcon(state.tool),
-                label = state.tool.label,
-                selected = state.panel == DrawPanel.TOOL,
-                onClick = onTool,
-            )
-            BarIcon(
-                icon = HolafIcons.LineWeight,
-                label = "Épaisseur",
-                selected = state.panel == DrawPanel.BRUSH,
-                onClick = onBrush,
-            )
-            BarIcon(
-                icon = HolafIcons.Palette,
-                label = "Couleur du trait et du fond",
-                selected = state.panel == DrawPanel.COLOR,
-                // Pastille de la couleur de TRAIT courante : la teinter directement
-                // rendrait l'icône invisible sur fond sombre avec l'encre par défaut
-                // (#111111).
-                badge = Color(state.color),
-                onClick = onColor,
-            )
-            BarIcon(
-                icon = HolafIcons.Maximize,
-                label = "Résolution et orientation",
-                selected = state.panel == DrawPanel.SIZE,
-                onClick = onSize,
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            BarIcon(
-                icon = HolafIcons.Undo2,
-                label = "Annuler",
-                enabled = state.canUndo,
-                onClick = onUndo,
-            )
-            BarIcon(
-                icon = HolafIcons.Redo2,
-                label = "Rétablir",
-                enabled = state.canRedo,
-                onClick = onRedo,
-            )
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = LocalAihTheme.current.zones.toolbar,
+        tonalElevation = 0.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Trait 1 dp `outlineVariant` : la barre d'outils se détache du canvas
+            // par un palier tonal PLUS un trait, pas par la teinte seule.
+            HorizontalDivider(thickness = 1.dp, color = LocalAihTheme.current.zones.divider)
+            Row(
+                modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BarIcon(
+                    icon = toolIcon(state.tool),
+                    label = state.tool.label,
+                    selected = state.panel == DrawPanel.TOOL,
+                    onClick = onTool,
+                )
+                BarIcon(
+                    icon = HolafIcons.LineWeight,
+                    label = "Épaisseur",
+                    selected = state.panel == DrawPanel.BRUSH,
+                    onClick = onBrush,
+                )
+                BarIcon(
+                    icon = HolafIcons.Palette,
+                    label = "Couleur du trait et du fond",
+                    selected = state.panel == DrawPanel.COLOR,
+                    // Pastille de la couleur de TRAIT courante : la teinter directement
+                    // rendrait l'icône invisible sur fond sombre avec l'encre par défaut
+                    // (#111111).
+                    badge = Color(state.color),
+                    onClick = onColor,
+                )
+                BarIcon(
+                    icon = HolafIcons.Maximize,
+                    label = "Résolution",
+                    selected = state.panel == DrawPanel.SIZE,
+                    onClick = onSize,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                BarIcon(
+                    icon = HolafIcons.Undo2,
+                    label = "Annuler",
+                    enabled = state.canUndo,
+                    onClick = onUndo,
+                )
+                BarIcon(
+                    icon = HolafIcons.Redo2,
+                    label = "Rétablir",
+                    enabled = state.canRedo,
+                    onClick = onRedo,
+                )
+            }
         }
     }
 }
@@ -514,9 +537,22 @@ private fun OverlayCard(
     content: @Composable () -> Unit,
 ) {
     Surface(
-        modifier = modifier.padding(8.dp),
+        // Un appui SUR la carte ne doit pas la refermer (seul un appui à côté
+        // le fait) : le clic est donc consommé ici, sans indication visuelle.
+        modifier = modifier
+            .padding(8.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
         shape = MaterialTheme.shapes.medium,
-        tonalElevation = 6.dp,
+        // Carte des overlays : palier le plus contrasté du thème (`surfaceContainerHighest`
+        // en sombre, `surfaceContainerLowest` en clair) + trait 1 dp `outlineVariant`
+        // (mockup) : la carte se détache du canvas sans dépendre d'une ombre.
+        color = LocalAihTheme.current.zones.card,
+        border = BorderStroke(1.dp, LocalAihTheme.current.zones.divider),
+        tonalElevation = 0.dp,
         shadowElevation = 6.dp,
     ) {
         Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) { content() }
@@ -588,40 +624,214 @@ private fun DrawBrushOverlay(
     }
 }
 
-/** Overlay « résolution » : tailles proposées + pivot de l'orientation. */
+/**
+ * Overlay « Résolution » : les SIX réglages de résolution de la node ComfyUI
+ * ``AIHImageCanvas`` (modèle, version HD, budget en mégapixels, multiple
+ * d'arrondi, ratio, orientation) + le mode de conversion, à part.
+ *
+ * Les listes sont CELLES de la node (Resolution Preset v2, source unique dans
+ * ``aih/node_image.py``) : mêmes valeurs, mêmes libellés, mêmes défauts. La
+ * CIBLE n'est jamais calculée ici : chaque choix part vers
+ * ``GET …/node-image/size`` et le pack la rend (ligne « Cible »).
+ *
+ * Comme sur la node, l'affichage suit le modèle : « Version HD » hors mode
+ * « Megapixels » (désactivée pour les modèles sans variante HD), et « Budget en
+ * mégapixels » + « Multiple d'arrondi » EN mode « Megapixels ».
+ */
 @Composable
-private fun DrawSizeOverlay(
+private fun DrawResolutionOverlay(
     state: DrawCanvasState,
-    onSize: (Int, Int) -> Unit,
-    onSwap: () -> Unit,
+    onModel: (String) -> Unit,
+    onHd: (Boolean) -> Unit,
+    onMegapixels: (Float) -> Unit,
+    onMultipleOf: (Int) -> Unit,
+    onRatio: (String) -> Unit,
+    onOrientation: (DrawOrientation) -> Unit,
+    onResizeMode: (DrawResizeMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val options = remember(state.targetWidth, state.targetHeight) {
-        canvasSizeOptions(state.targetWidth, state.targetHeight)
-    }
+    val resolution = state.resolution
     OverlayCard(modifier = modifier) {
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Column(
+            modifier = Modifier
+                .widthIn(max = 380.dp)
+                .heightIn(max = 400.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = state.targetLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = state.canvasLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.sizeError?.let { error ->
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            OptionRow(label = "Modèle") {
+                OptionChips(
+                    options = DrawResolutionOptions.MODELS,
+                    selected = resolution.modelType,
+                    onPick = onModel,
+                )
+            }
+
+            if (resolution.isMegapixels) {
+                OptionRow(label = "Budget en mégapixels") {
+                    MegapixelsControl(value = resolution.megapixels, onMegapixels = onMegapixels)
+                }
+                OptionRow(label = "Multiple d'arrondi") {
+                    OptionChips(
+                        options = DrawResolutionOptions.MULTIPLES.map { it.toString() },
+                        selected = resolution.multipleOf.toString(),
+                        onPick = { onMultipleOf(it.toIntOrNull() ?: DrawResolutionOptions.DEFAULT_MULTIPLE) },
+                    )
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Version HD",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = resolution.useHd && resolution.hdAvailable,
+                        enabled = resolution.hdAvailable,
+                        onCheckedChange = onHd,
+                    )
+                }
+            }
+
+            OptionRow(label = "Ratio") {
+                OptionChips(
+                    options = DrawResolutionOptions.ASPECT_RATIOS,
+                    selected = resolution.aspectRatio,
+                    onPick = onRatio,
+                )
+            }
+            OptionRow(label = "Orientation") {
+                OptionChips(
+                    options = DrawOrientation.entries.map { it.label },
+                    selected = resolution.orientation.label,
+                    onPick = { label ->
+                        DrawOrientation.entries.firstOrNull { it.label == label }?.let(onOrientation)
+                    },
+                )
+            }
+            OptionRow(label = "Mode de conversion") {
+                OptionChips(
+                    options = DrawResizeMode.entries.map { it.label },
+                    // Mode inconnu : le pack garde le sien, on affiche le défaut.
+                    selected = (state.resizeMode ?: DrawResizeMode.LETTERBOX).label,
+                    onPick = { label ->
+                        DrawResizeMode.entries.firstOrNull { it.label == label }?.let(onResizeMode)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Une ligne de l'overlay : libellé à gauche, contrôles à droite. */
+@Composable
+private fun OptionRow(label: String, content: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(96.dp),
+        )
+        Box(modifier = Modifier.weight(1f)) { content() }
+    }
+}
+
+/** Rangée de pastilles à choix unique (défilement horizontal). */
+@Composable
+private fun OptionChips(
+    options: List<String>,
+    selected: String,
+    onPick: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (option in options) {
+            FilterChip(
+                selected = option == selected,
+                onClick = { onPick(option) },
+                label = {
+                    Text(text = option, style = MaterialTheme.typography.labelSmall)
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Budget en mégapixels : curseur (plage du pack, 0,25 → 64) + raccourcis.
+ *
+ * Le curseur ne déclenche le calcul de cible qu'au RELÂCHER
+ * (`onValueChangeFinished`) : glisser ne spamme pas le pack de requêtes.
+ */
+@Composable
+private fun MegapixelsControl(value: Float, onMegapixels: (Float) -> Unit) {
+    var dragValue by remember(value) { mutableStateOf(value) }
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Slider(
+                value = dragValue,
+                onValueChange = { dragValue = it },
+                onValueChangeFinished = {
+                    val rounded = Math.round(dragValue * 100f) / 100f
+                    if (rounded != value) onMegapixels(rounded)
+                },
+                valueRange = DrawResolutionOptions.MIN_MEGAPIXELS..DrawResolutionOptions.MAX_MEGAPIXELS,
+                modifier = Modifier.weight(1f),
+            )
             Text(
-                text = "${state.width} × ${state.height} px",
+                text = "${DrawResolutionOptions.megapixelsLabel(dragValue)} Mpx",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            for (option in options) {
+        }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (preset in DrawResolutionOptions.MEGAPIXEL_PRESETS) {
                 FilterChip(
-                    selected = state.width == option.width && state.height == option.height,
-                    onClick = { onSize(option.width, option.height) },
-                    label = { Text(option.label) },
+                    selected = preset == value,
+                    onClick = { onMegapixels(preset) },
+                    label = {
+                        Text(
+                            text = DrawResolutionOptions.megapixelsLabel(preset),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
                 )
             }
-            BarIcon(
-                icon = HolafIcons.RotateCcw,
-                label = "Pivoter (portrait / paysage)",
-                onClick = onSwap,
-            )
         }
     }
 }

@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,10 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,8 +45,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -49,6 +62,7 @@ import com.aih.companion.core.prefs.TransportMode
 import com.aih.companion.feature.draw.DirectBaseResult
 import com.aih.companion.feature.draw.DrawResolver
 import com.aih.companion.nav.SessionUiState
+import com.aih.companion.ui.AihTheme
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
@@ -68,6 +82,8 @@ import com.journeyapps.barcodescanner.ScanOptions
  * @param pair état de l'appairage par QR code.
  * @param onTransportModeChange sélecteur « Transport » (enregistré aussitôt).
  * @param onComfyUrlChange adresse du pack ComfyUI (enregistrée à la frappe).
+ * @param theme thème d'habillage courant (sélecteur « Thème »).
+ * @param onThemeChange choix d'un des 6 thèmes (appliqué et enregistré aussitôt).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,6 +101,8 @@ fun SettingsScreen(
     onPairScannerUnavailable: () -> Unit = {},
     onTransportModeChange: (TransportMode) -> Unit = {},
     onComfyUrlChange: (String) -> Unit = {},
+    theme: AihTheme = AihTheme.DEFAULT,
+    onThemeChange: (AihTheme) -> Unit = {},
 ) {
     var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
@@ -254,6 +272,8 @@ fun SettingsScreen(
                 comfyUrl = settings.comfyUrl,
             )
 
+            ThemeSettings(theme = theme, onThemeChange = onThemeChange)
+
             OutlinedButton(
                 onClick = requestPairScan,
                 enabled = !pair.busy,
@@ -367,6 +387,116 @@ private fun DrawDirectSettings(
             MaterialTheme.colorScheme.onSurfaceVariant
         },
     )
+}
+
+/**
+ * Section « Thème » : les 6 thèmes (3 sombres groupés, 3 clairs groupés).
+ *
+ * Le choix s'applique TOUT DE SUITE (aucun bouton « Enregistrer ») et reste
+ * mémorisé dans les préférences : la racine recompose avec le nouveau
+ * `ColorScheme`, cette page comprise.
+ *
+ * Chaque ligne porte un APERÇU — 3 carrés (`background`, surface des barres,
+ * `primary`) pris dans la palette du thème PROPOSÉ, pas dans celle du thème
+ * courant.
+ */
+@Composable
+private fun ThemeSettings(
+    theme: AihTheme,
+    onThemeChange: (AihTheme) -> Unit,
+) {
+    Text("Thème", style = MaterialTheme.typography.titleSmall)
+    Text(
+        text = "S'applique immédiatement et reste mémorisé. Le fond papier du canvas de " +
+            "dessin (#E6D5BC) est un réglage du dessin : il ne change pas avec le thème.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    ThemeGroup("Sombres", AihTheme.darkThemes, theme, onThemeChange)
+    ThemeGroup("Clairs", AihTheme.lightThemes, theme, onThemeChange)
+}
+
+/** Groupe de thèmes (une même famille claire ou sombre), sélection unique. */
+@Composable
+private fun ThemeGroup(
+    title: String,
+    themes: List<AihTheme>,
+    selected: AihTheme,
+    onSelect: (AihTheme) -> Unit,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        themes.forEach { candidate ->
+            ThemeRow(
+                theme = candidate,
+                selected = candidate == selected,
+                onClick = { onSelect(candidate) },
+            )
+        }
+    }
+}
+
+/** Une ligne du sélecteur : aperçu 3 carrés + nom + coche si c'est le thème actif. */
+@Composable
+private fun ThemeRow(
+    theme: AihTheme,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            // Conteneur / bordure des contrôles du mockup : primaryContainer
+            // quand le thème est actif, sinon surface + outlineVariant.
+            .background(if (selected) cs.primaryContainer else cs.surfaceContainerLow)
+            .border(
+                width = 1.dp,
+                color = if (selected) cs.primary else cs.outlineVariant,
+                shape = MaterialTheme.shapes.medium,
+            )
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = theme.fullLabel }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            theme.preview.forEach { color ->
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(color)
+                        // Liseré : un carré clair reste visible sur une ligne sombre
+                        // (et inversement) sans dénaturer la couleur d'origine.
+                        .border(1.dp, cs.outlineVariant, RoundedCornerShape(4.dp)),
+                )
+            }
+        }
+        Text(
+            text = theme.label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = null,
+                tint = cs.onPrimaryContainer,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
 }
 
 @Composable

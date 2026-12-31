@@ -1,6 +1,7 @@
 package com.aih.companion.nav
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +35,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -57,6 +62,7 @@ import com.aih.companion.feature.monitor.MonitorScreen
 import com.aih.companion.feature.monitor.MonitorViewModel
 import com.aih.companion.feature.settings.SettingsScreen
 import com.aih.companion.ui.HolafIcons
+import com.aih.companion.ui.LocalAihTheme
 import kotlinx.coroutines.launch
 
 /**
@@ -91,6 +97,7 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
 
     val nav by appVm.nav.collectAsState()
     val settings by appVm.settings.collectAsState()
+    val theme by app.themeState.theme.collectAsState()
     val session by appVm.session.collectAsState()
     val pair by appVm.pair.collectAsState()
     val viewer by galleryVm.viewer.collectAsState()
@@ -129,6 +136,9 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
             onPairScannerUnavailable = { appVm.onPairScannerUnavailable() },
             onTransportModeChange = { mode -> appVm.setTransportMode(mode) },
             onComfyUrlChange = { url -> appVm.setComfyUrl(url) },
+            // Thème : appliqué à la racine (MainActivity) et enregistré aussitôt.
+            theme = theme,
+            onThemeChange = { choice -> app.themeState.select(choice) },
         )
         return
     }
@@ -178,6 +188,9 @@ fun AppNav(app: AppGraph, modifier: Modifier = Modifier) {
 
     Scaffold(
         modifier = modifier,
+        // Zone de contenu = le palier le plus ÉLOIGNÉ des barres (mockup) : la
+        // séparation barres ↔ contenu tient au palier tonal, pas à une bordure.
+        containerColor = theme.zones.content,
         topBar = {
             CompactTopBar(title = nav.tab.label) {
                 // Onglet Dessin, canvas ouvert : le ZOOM et l'ENVOI sont dans la
@@ -279,27 +292,36 @@ private fun CompactTopBar(
     title: String,
     actions: @Composable RowScope.() -> Unit,
 ) {
+    // Barres sur `surfaceContainer` (sombre) / `surfaceContainerLowest` (clair),
+    // AUCUNE élévation tonale : la couleur affichée est celle de la palette, et
+    // la séparation avec le contenu tient au palier tonal + au trait de 1 dp.
+    val zones = LocalAihTheme.current.zones
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 2.dp,
+        color = zones.bars,
+        tonalElevation = 0.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(48.dp)
-                .padding(start = 12.dp, end = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            actions()
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(48.dp)
+                    .padding(start = 12.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                actions()
+            }
+            // Trait 1 dp `outlineVariant` : la séparation barre ↔ contenu ne dépend
+            // plus de la seule teinte (palier tonal + trait).
+            HorizontalDivider(thickness = 1.dp, color = zones.divider)
         }
     }
 }
@@ -314,42 +336,54 @@ private fun CompactTabBar(
     selected: AppTab,
     onSelect: (AppTab) -> Unit,
 ) {
+    val zones = LocalAihTheme.current.zones
+    val cs = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 2.dp,
+        color = zones.bars,
+        tonalElevation = 0.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .height(52.dp)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AppTab.values().forEach { tab ->
-                val active = tab == selected
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                        .selectable(
-                            selected = active,
-                            role = Role.Tab,
-                            onClick = { onSelect(tab) },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = tabIcon(tab),
-                        contentDescription = tab.label,
-                        modifier = Modifier.size(24.dp),
-                        tint = if (active) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 1.dp, color = zones.divider)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(52.dp)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppTab.values().forEach { tab ->
+                    val active = tab == selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .selectable(
+                                selected = active,
+                                role = Role.Tab,
+                                onClick = { onSelect(tab) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // Onglet actif : pastille `primaryContainer` / icône
+                        // `onPrimaryContainer` (56 × 32, rayon 16 dp) — l'indicateur
+                        // ne repose plus sur la seule couleur de l'icône.
+                        Box(
+                            modifier = Modifier
+                                .size(width = 56.dp, height = 32.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (active) cs.primaryContainer else Color.Transparent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = tabIcon(tab),
+                                contentDescription = tab.label,
+                                modifier = Modifier.size(24.dp),
+                                tint = if (active) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }

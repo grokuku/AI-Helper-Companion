@@ -1,17 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Solarized dark palette -->
-    <color name="sol_base03">#002B36</color>
-    <color name="sol_base02">#073642</color>
-    <color name="sol_base01">#586E75</color>
-    <color name="sol_base00">#657B83</color>
-    <color name="sol_base0">#839496</color>
-    <color name="sol_base1">#93A1A1</color>
-    <color name="sol_blue">#268BD2</color>
-    <color name="sol_cyan">#2AA198</color>
-    <color name="sol_green">#859900</color>
-    <color name="sol_yellow">#B58900</color>
-    <color name="sol_orange">#CB4B16</color>
-    <color name="sol_red">#DC322F</color>
-    <color name="sol_magenta">#D33682</color>
-    <color name="sol_violet">#6C71C4</color>
+    <!--
+        Couleurs STATIQUES (icône du lanceur + fenêtre avant Compose).
+        L'habillage de l'application, lui, vit dans ui/Theme.kt (6 thèmes
+        Material 3 : Minuit / Ardoise / Carbone, sombre et clair) et suit le
+        thème choisi dans les Réglages.
+    -->
+    <color name="aih_launcher_background">#073642</color>
+    <!-- Fond de fenêtre = arrière-plan du thème par défaut (Minuit sombre). -->
+    <color name="aih_window_background">#090C16</color>
+    <!-- Barres système avant la première composition = barres de Minuit sombre. -->
+    <color name="aih_window_bars">#171E33</color>
 </resources>

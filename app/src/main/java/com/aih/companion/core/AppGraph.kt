@@ -13,6 +13,7 @@ import com.aih.companion.data.monitor.MonitorApi
 import com.aih.companion.data.monitor.MonitorRepository
 import com.aih.companion.feature.draw.DrawCanvasApi
 import com.aih.companion.feature.draw.DrawPackProbe
+import com.aih.companion.ui.AppThemeState
 
 /**
  * Assemblage des dépendances (service locator minimal, sans DI framework).
@@ -23,6 +24,9 @@ import com.aih.companion.feature.draw.DrawPackProbe
 class AppGraph(context: Context) {
 
     val prefs: AppPrefs = AppPrefs(SharedPrefsStore.from(context.applicationContext))
+
+    /** Thème d'habillage : lu par la racine (MaterialTheme) et par les Réglages. */
+    val themeState: AppThemeState = AppThemeState(prefs)
 
     init {
         // La clé alimente l'intercepteur Bearer du client partagé.
