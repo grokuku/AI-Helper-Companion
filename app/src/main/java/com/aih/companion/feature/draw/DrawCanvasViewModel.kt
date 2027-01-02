@@ -239,7 +239,19 @@ class DrawCanvasViewModel(
 
     fun redo() = dispatch(DrawCanvasEvent.Redo)
 
-    fun clear() = dispatch(DrawCanvasEvent.Clear)
+    /**
+     * « Effacer tout » : le canvas devient VIDE — traits, images et piles
+     * annuler/rétablir (voir [DrawCanvasEvent.Clear]).
+     *
+     * Les BITMAPS du magasin suivent : l'image de départ de la node et les
+     * images importées sont libérées, sinon un rendu ou un envoi pourrait
+     * encore les peindre. L'image de la session n'est PAS re-téléchargée : la
+     * réouverture de la même session garde le canvas vidé.
+     */
+    fun clear() {
+        dispatch(DrawCanvasEvent.Clear)
+        _images.value = emptyMap()
+    }
 
     fun selectTool(tool: DrawTool) = dispatch(DrawCanvasEvent.SelectTool(tool))
 

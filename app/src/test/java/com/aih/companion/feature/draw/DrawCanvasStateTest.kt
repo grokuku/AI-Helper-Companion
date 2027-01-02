@@ -225,17 +225,85 @@ class DrawCanvasStateTest {
     }
 
     @Test
-    fun effacer_tout_est_annulable_et_sans_effet_sur_un_canvas_vide() {
+    fun effacer_tout_vide_tout_et_n_est_pas_annulable() {
         val empty = ready()
-        assertEquals(empty, reduceCanvas(empty, DrawCanvasEvent.Clear))
+        assertEquals("rien à effacer : aucun changement", empty, reduceCanvas(empty, DrawCanvasEvent.Clear))
 
         var state = reduceCanvas(empty, DrawCanvasEvent.StrokeStart(DrawPoint(0.3f, 0.3f)))
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeEnd)
         state = reduceCanvas(state, DrawCanvasEvent.Clear)
         assertTrue(state.strokes.isEmpty())
+        assertFalse("effacer tout ne se rattrape pas", state.canUndo)
+        assertFalse(state.canRedo)
+        assertEquals("annuler ne ramène rien", state, reduceCanvas(state, DrawCanvasEvent.Undo))
+        assertTrue("un canvas vidé reste envoyable", state.hasContent)
+        assertEquals("effacer deux fois ne change rien", state, reduceCanvas(state, DrawCanvasEvent.Clear))
+    }
+
+    @Test
+    fun effacer_tout_retire_l_image_de_depart_les_images_et_l_historique() {
+        // Session avec image de départ (image courante de la node) + image importée.
+        var state = ready(background = DRAW_BACKGROUND_ID)
+        state = reduceCanvas(state, DrawCanvasEvent.SetPaper(0xFFE3E7EB.toInt()))
+        state = reduceCanvas(state, DrawCanvasEvent.SetTransparent(true))
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeStart(DrawPoint(0.1f, 0.1f)))
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeEnd)
+        state = reduceCanvas(state, DrawCanvasEvent.ImageImported("img-1"))
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeStart(DrawPoint(0.7f, 0.7f)))
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeEnd)
         assertTrue(state.canUndo)
 
-        state = reduceCanvas(state, DrawCanvasEvent.Undo)
-        assertEquals("effacer tout se rattrape", 1, state.strokes.size)
+        state = reduceCanvas(state, DrawCanvasEvent.Clear)
+
+        assertTrue("aucun trait", state.strokes.isEmpty())
+        assertNull("aucune image de départ", state.background)
+        assertTrue("aucune image importée", state.images.isEmpty())
+        assertTrue("pile annuler vidée", state.past.isEmpty())
+        assertTrue("pile rétablir vidée", state.future.isEmpty())
+        assertFalse(state.canUndo)
+        assertFalse(state.canRedo)
+        // Le fond courant (papier + transparence) et la cible ne bougent pas.
+        assertEquals(0xFFE3E7EB.toInt(), state.paper)
+        assertTrue(state.transparent)
+        assertTrue(state.hasSize)
+        assertTrue(state.canDraw)
+        assertEquals(1000, state.width)
+        assertEquals(1000, state.targetWidth)
+
+        // Annuler / rétablir ne ramènent NI la seed NI les images.
+        val undone = reduceCanvas(state, DrawCanvasEvent.Undo)
+        assertEquals(state, undone)
+        assertEquals(state, reduceCanvas(state, DrawCanvasEvent.Redo))
+    }
+
+    @Test
+    fun apres_effacer_tout_on_dessine_immediatement_et_la_resolution_ne_ramene_pas_la_seed() {
+        var state = reduceCanvas(ready(background = DRAW_BACKGROUND_ID), DrawCanvasEvent.Clear)
+        assertTrue(state.canDraw)
+
+        // On redessine tout de suite : le trait est posé sur un canvas sans seed.
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeStart(DrawPoint(0.4f, 0.4f)))
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeMove(DrawPoint(0.5f, 0.5f)))
+        state = reduceCanvas(state, DrawCanvasEvent.StrokeEnd)
+        assertEquals(1, state.strokes.size)
+        assertNull(state.background)
+        assertTrue(state.canUndo)
+
+        // Un changement de résolution redimensionne le canvas sans réintroduire l'image.
+        state = reduceCanvas(state, DrawCanvasEvent.TargetResolved(1200, 900))
+        assertEquals(1200, state.width)
+        assertEquals(1200, state.targetWidth)
+        assertNull("la seed ne revient pas avec la nouvelle cible", state.background)
+        assertEquals(1, state.strokes.size)
+    }
+
+    @Test
+    fun une_nouvelle_session_remet_a_zero_le_drapeau_efface() {
+        val cleared = reduceCanvas(ready(background = DRAW_BACKGROUND_ID), DrawCanvasEvent.Clear)
+        assertTrue(cleared.hasContent)
+        val reopened = reduceCanvas(cleared, DrawCanvasEvent.SessionReady(1000, 800))
+        assertFalse("nouvelle session sans image : rien à envoyer", reopened.hasContent)
+        assertNull(reopened.background)
     }
 
     @Test

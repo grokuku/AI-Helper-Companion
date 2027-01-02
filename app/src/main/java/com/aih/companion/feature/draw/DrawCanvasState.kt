@@ -166,10 +166,24 @@ data class DrawCanvasState(
     val past: List<List<DrawStroke>> = emptyList(),
     /** Pile « rétablir ». */
     val future: List<List<DrawStroke>> = emptyList(),
-    /** Identifiant de l'image de départ (image courante de la node), sinon `null`. */
+    /**
+     * Identifiant de l'image de départ (image courante de la node), sinon `null`.
+     *
+     * Un « Effacer tout » le remet à `null` : le canvas n'a alors PLUS d'image
+     * de départ (l'image de la node est abandonnée, elle n'est pas rechargée).
+     */
     val background: String? = null,
     /** Identifiants des images importées par l'utilisateur, dans l'ordre d'ajout. */
     val images: List<String> = emptyList(),
+    /**
+     * Vrai après un « Effacer tout » : le canvas est VIDE (aucun trait, aucune
+     * image) mais il y a quand même quelque chose à envoyer — un canvas vierge
+     * (fond papier courant, ou transparent) qui REMPLACE l'image de la node.
+     *
+     * Drapeau « collant » : il ne retombe qu'à l'ouverture d'une nouvelle
+     * session ([DrawCanvasEvent.SessionStarted] / [DrawCanvasEvent.SessionReady]).
+     */
+    val cleared: Boolean = false,
     // ── style ─────────────────────────────────────────────────────────────
     val tool: DrawTool = DrawTool.PEN,
     val color: Int = DrawCanvas.DEFAULT_COLOR,
@@ -231,9 +245,13 @@ data class DrawCanvasState(
     /** Le tracé est possible (canvas prêt, session vivante, aucun envoi en cours). */
     val canDraw: Boolean get() = hasSize && !expired && !sending
 
-    /** Vrai s'il y a quelque chose à envoyer (trait ou image). */
+    /**
+     * Vrai s'il y a quelque chose à envoyer : un trait visible, une image, ou un
+     * canvas volontairement vidé par « Effacer tout » (le PNG vide remplace alors
+     * l'image de la node).
+     */
     val hasContent: Boolean
-        get() = strokes.any { !it.eraser } || images.isNotEmpty() || background != null
+        get() = strokes.any { !it.eraser } || images.isNotEmpty() || background != null || cleared
 }
 
 /** Constantes du dessin (bornes + valeurs par défaut). */
@@ -477,6 +495,7 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
             sizeLoading = false,
             sizeError = null,
             background = event.background,
+            cleared = false,
             loading = false,
             outcome = DrawSessionOutcome.Ready(width, height, event.background != null),
             zoom = 1f,
@@ -552,15 +571,30 @@ fun reduceCanvas(state: DrawCanvasState, event: DrawCanvasEvent): DrawCanvasStat
         )
     }
 
-    is DrawCanvasEvent.Clear -> if (state.strokes.isEmpty()) {
-        state
-    } else {
-        state.copy(
-            strokes = emptyList(),
-            past = (state.past + listOf(state.strokes)).takeLast(DrawCanvas.HISTORY_MAX),
-            future = emptyList(),
-            notice = null,
-        )
+    // « Effacer tout » : le canvas devient RÉELLEMENT vide — les traits, l'image
+    // de départ (seed) ET les images importées, ainsi que les piles
+    // annuler/rétablir (l'image de la node abandonnée ne revient donc jamais).
+    // Le fond (papier courant ou transparent) et les réglages ne changent pas.
+    is DrawCanvasEvent.Clear -> {
+        val nothingToClear = state.strokes.isEmpty() &&
+            state.background == null &&
+            state.images.isEmpty() &&
+            state.past.isEmpty() &&
+            state.future.isEmpty() &&
+            !state.cleared
+        if (nothingToClear) {
+            state
+        } else {
+            state.copy(
+                strokes = emptyList(),
+                past = emptyList(),
+                future = emptyList(),
+                background = null,
+                images = emptyList(),
+                cleared = true,
+                notice = null,
+            )
+        }
     }
 
     // Choisir un outil (dans son overlay) REFERME l'overlay.

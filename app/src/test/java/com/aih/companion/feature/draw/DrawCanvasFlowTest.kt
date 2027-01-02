@@ -497,6 +497,60 @@ class DrawCanvasFlowTest {
     }
 
     @Test
+    fun effacer_tout_puis_envoyer_envoie_un_canvas_vide_sans_image_de_depart() {
+        val pack = FakePack()
+        val vm = viewModel(pack)
+        vm.open(relayUrl())
+        scheduler.advanceUntilIdle()
+
+        vm.strokeStart(DrawPoint(0.2f, 0.2f))
+        vm.strokeMove(DrawPoint(0.6f, 0.6f))
+        vm.strokeEnd()
+        vm.importImage(byteArrayOf(1, 2, 3))
+        scheduler.advanceUntilIdle()
+
+        vm.clear()
+        scheduler.advanceUntilIdle()
+
+        val cleared = vm.state.value
+        assertTrue("aucun trait", cleared.strokes.isEmpty())
+        assertNull("aucune image de départ", cleared.background)
+        assertTrue("aucune image importée", cleared.images.isEmpty())
+        assertTrue("aucun bitmap résiduel", vm.images.value.isEmpty())
+        assertFalse("annuler ne ramène rien", cleared.canUndo)
+        assertFalse(cleared.canRedo)
+        assertFalse(cleared.transparent)
+        assertEquals("le fond papier courant est conservé", DrawCanvas.DEFAULT_PAPER_COLOR, cleared.paper)
+        assertTrue("le canvas vidé reste envoyable", cleared.canDraw && cleared.hasContent)
+
+        // L'image de la session n'est PAS re-téléchargée par l'effacement.
+        assertEquals(1, pack.paths().count { it.endsWith("/image") })
+
+        // Envoi : le PNG exporté vient d'un état SANS image de départ ni trait.
+        var exportedFrom: DrawCanvasState? = null
+        var exportedPng: ByteArray? = null
+        vm.send {
+            exportedFrom = vm.state.value
+            byteArrayOf(9, 9, 9).also { exportedPng = it }
+        }
+        scheduler.advanceUntilIdle()
+
+        val source = exportedFrom
+        assertTrue("l'export a bien été demandé", source != null)
+        assertNull("le PNG exporté ne porte pas l'image de départ", source!!.background)
+        assertTrue("le PNG exporté ne porte aucune image importée", source!!.images.isEmpty())
+        assertTrue("le PNG exporté ne porte aucun trait", source!!.strokes.isEmpty())
+        assertEquals("le fond exporté est le papier courant", DrawCanvas.DEFAULT_PAPER_COLOR, source!!.paper)
+        assertFalse("fond opaque (pas transparent) : le PNG porte le papier", source!!.transparent)
+        assertEquals("PNG envoyé", listOf<Byte>(9, 9, 9), exportedPng?.toList())
+
+        val post = pack.seen.last { it.method == "POST" }
+        val body = post.body.clone().readUtf8()
+        assertTrue("le PNG vide part quand même", body.contains("name=\"data\""))
+        assertEquals(DRAW_SENT_NOTICE, vm.state.value.notice)
+    }
+
+    @Test
     fun rouvrir_la_meme_session_ne_perd_pas_le_dessin_en_cours() {
         val pack = FakePack()
         val vm = viewModel(pack)
